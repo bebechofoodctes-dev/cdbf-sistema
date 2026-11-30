@@ -9,7 +9,8 @@ import {
   setDoc,
   addDoc,
   updateDoc,
-  runTransaction
+  runTransaction,
+  increment
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
 const _U = s => String(s ?? '').trim().toUpperCase();
@@ -32,6 +33,8 @@ const fechaDia = s => {
   return m ? m[1] : fmtLocal().slice(0, 10);
 };
 const montoRealEnvio = obj => Number(obj?.costo_envio_repartidor ?? obj?.envioBase ?? obj?.costo_envio ?? obj?.envio ?? 0);
+const telDigitos = tel => String(tel || '').replace(/\D/g, '').replace(/^0+/, '');
+const PUNTOS_POR_ENVIO = 30;
 
 const CSS = `
 .dv{--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--acento:#4da3e0;--ok:#56c48f;--aviso:#f0b13c;max-width:42rem;margin:0 auto;padding:1rem;color:var(--txt);font:17px/1.35 system-ui,sans-serif}
@@ -62,7 +65,7 @@ function limpiar() {
 
 const coords = u => (/(-?\d{1,3}\.\d{3,})[\s,]+(-?\d{1,3}\.\d{3,})/.exec(u || '') || []).slice(1, 3).join(',');
 const lugar = p => coords(p.ubi) || p.dir || '';
-const wa = tel => { const d = String(tel || '').replace(/\D/g, '').replace(/^0+/, ''); return d.startsWith('54') ? d : '549' + d; };
+const wa = tel => { const d = telDigitos(tel); return d.startsWith('54') ? d : '549' + d; };
 const primero = s => { const w = String(s || '').trim().split(/\s+/)[0].toLowerCase(); return w.charAt(0).toUpperCase() + w.slice(1); };
 const repJornadaId = (jornadaId, nombre) => `${jornadaId}_${slugId(nombre)}`;
 
@@ -221,7 +224,7 @@ async function principal(root, nombre) {
 </div>`;
 
   let D = { pedidos: [], resumen: { entregados: 0, basico: 0, envios: 0, total: 0, rendir: 0 }, entregados_lista: [] };
-  let vistos = null, sel = null;
+  let vistos = null, sel = null, ultimaQueryMapa = '';
   let rjDoc = { basico_dia: 0, envios_entregados: 0, monto_envios: 0, total_a_pagar: 0, envio_sin_cargo_cant: 0, monto_envios_sin_cargo: 0 };
   let tandasMap = new Map();
   let enviosDocs = [];
@@ -260,9 +263,11 @@ ${items.map(item => `
   if ($('#btnHistorialDrawer')) $('#btnHistorialDrawer').onclick = () => { drawer.classList.add('open'); renderHistorial(); };
   if ($('#btnCloseHistorial')) $('#btnCloseHistorial').onclick = () => drawer.classList.remove('open');
 
-  const mapa = p => {
-    sel = p?.id;
+  const mapa = (p, forzar = false) => {
+    sel = p?.id || null;
     const q = p ? lugar(p) : '';
+    if (!forzar && q === ultimaQueryMapa && $('#mapa')?.src) return;
+    ultimaQueryMapa = q;
     if ($('#mapa')) $('#mapa').src = q ? `https://maps.google.com/maps?q=${encodeURIComponent(q)}&z=16&output=embed` : 'about:blank';
   };
 
@@ -290,16 +295,23 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
       ['Efectivo a rendir', pesos(R.rendir || 0)]
     ].map(([k, x]) => `<div>${k}<b>${x}</b></div>`).join('');
 
-    root.querySelectorAll('[data-m]').forEach(b => b.onclick = () => mapa(D.pedidos.find(p => p.id === b.dataset.m)));
+    root.querySelectorAll('[data-m]').forEach(b => b.onclick = () => mapa(D.pedidos.find(p => p.id === b.dataset.m), true));
     root.querySelectorAll('[data-t]').forEach(b => b.onclick = () => tomarPedido(b.dataset.t));
     root.querySelectorAll('[data-e]').forEach(b => b.onclick = () => confirm('¿Confirmás que el cliente recibió el pedido?') && entregarPedido(b.dataset.e));
-    if (!D.pedidos.some(p => p.id === sel)) mapa(L[0]);
+
+    const pedidoSel = D.pedidos.find(p => p.id === sel);
+    mapa(pedidoSel || L[0] || null, false);
     renderHistorial();
   }
 
   const recomputarVista = () => {
     if (!$('#ped')) return;
-    const todosEnvios = enviosDocs.filter(e => e.estado_reparto !== 'CANCELADO');
+    const todosEnvios = enviosDocs.filter(e => {
+      if (e.estado_reparto === 'CANCELADO') return false;
+      const tanda = e.id_tanda ? tandasMap.get(e.id_tanda) : null;
+      if (tanda && (tanda.estado === 'CANCELADO' || tanda.estado_cocina === 'CANCELADA')) return false;
+      return true;
+    });
 
     const activos = todosEnvios
       .filter(e => e.estado_reparto === 'PENDIENTE' || (e.estado_reparto === 'EN_CAMINO' && e.repartidor === nombre))
@@ -313,14 +325,16 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           ? tandasCuenta.every(t => t.estado === 'LISTA' || t.estado_cocina === 'LISTA' || t.estado === 'ENTREGADO')
           : (tanda ? (tanda.estado === 'LISTA' || tanda.estado_cocina === 'LISTA' || tanda.estado === 'ENTREGADO') : true);
 
+        const itemsCombinados = Array.isArray(e.items) && e.items.length ? e.items : (tanda?.items || []);
+
         return {
           id: e.id,
-          cuenta: e.id_cuenta || '',
-          cliente: e.cliente || 'Cliente',
-          dir: e.direccion_texto || '',
-          ubi: e.ubicacion_link || e.direccion_texto || '',
-          tel: e.telefono_contacto || '',
-          items: tanda?.items || [],
+          cuenta: e.id_cuenta || tanda?.cuenta || '',
+          cliente: e.cliente || tanda?.cliente || 'Cliente',
+          dir: e.direccion_texto || tanda?.direccion || tanda?.dir || '',
+          ubi: e.ubicacion_link || e.direccion_texto || tanda?.ubi || tanda?.direccion || '',
+          tel: e.telefono_contacto || tanda?.telefono || tanda?.tel || '',
+          items: itemsCombinados,
           envio: montoRealEnvio(e),
           estado: e.estado_reparto,
           listo: todasListas
@@ -431,15 +445,65 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         if (e.repartidor !== nombre || e.estado_reparto !== 'EN_CAMINO') throw new Error('estado_invalido');
 
         const tanda = e.id_tanda ? tandasMap.get(e.id_tanda) : null;
-        const efvoRendir = Number(e.efectivo_a_rendir ?? (tanda?.metodoPago === 'EFECTIVO' ? tanda?.total : (tanda?.metodoPago === 'MIXTO' ? tanda?.efectivo_monto : 0)) ?? 0);
+        const tandaRef = e.id_tanda ? doc(db, 'tandas', e.id_tanda) : null;
+        const tandaSnap = tandaRef ? await tx.get(tandaRef) : null;
+        const tandaData = tandaSnap?.exists() ? tandaSnap.data() : tanda;
+
+        // Descuento de stock de socio al marcar como ENTREGADO
+        const itemsFuente = Array.isArray(e.items) && e.items.length ? e.items : (tandaData?.items || []);
+        const descuentosSocio = [];
+        for (const it of itemsFuente) {
+          if (!it || typeof it !== 'object') continue;
+          const descId = it.descuenta_de || it.descuentaId || it.stockSocioId;
+          if (descId && (it.socio || it.socioId || it.es_socio || descId)) {
+            const cantBase = Number(it.c ?? it.cantidad ?? 1);
+            const mult = Number(it.unidades ?? 1);
+            const cantTotal = cantBase * mult;
+            if (cantTotal > 0) {
+              const sRef = doc(db, 'stock_socio', String(descId));
+              const sSnap = await tx.get(sRef);
+              if (sSnap.exists()) {
+                descuentosSocio.push({ sRef, cantTotal });
+              }
+            }
+          }
+        }
+
+        // Acreditación de puntos por envío (30 pts) al cliente al marcar como ENTREGADO
+        const tel = telDigitos(e.telefono_contacto || tandaData?.telefono || tandaData?.tel || '');
+        const clienteId = e.cliente_id || e.clienteId || tandaData?.cliente_id || tandaData?.clienteId || tel || '';
+        const clienteRef = clienteId ? doc(db, 'clientes', String(clienteId)) : null;
+        const clienteSnap = clienteRef ? await tx.get(clienteRef) : null;
+
+        const efvoRendir = Number(e.efectivo_a_rendir ?? (tandaData?.metodoPago === 'EFECTIVO' ? tandaData?.total : (tandaData?.metodoPago === 'MIXTO' ? tandaData?.efectivo_monto : 0)) ?? 0);
         const ahora = fmtLocal();
+
+        for (const d of descuentosSocio) {
+          tx.update(d.sRef, { cantidad: increment(-d.cantTotal) });
+        }
+
+        if (clienteRef && clienteSnap?.exists() && !e.puntos_envio_acreditados) {
+          tx.update(clienteRef, { puntos: increment(PUNTOS_POR_ENVIO) });
+        }
 
         tx.update(envRef, {
           estado_reparto: 'ENTREGADO',
           hora_entregado: ahora,
           efectivo_a_rendir: efvoRendir,
-          estado_rendicion: efvoRendir > 0 ? 'PENDIENTE' : 'NO_APLICA'
+          estado_rendicion: efvoRendir > 0 ? 'PENDIENTE' : 'NO_APLICA',
+          puntos_envio_acreditados: Boolean(clienteRef && clienteSnap?.exists()),
+          stock_socio_descontado: descuentosSocio.length > 0
         });
+
+        if (tandaRef && tandaSnap?.exists()) {
+          tx.update(tandaRef, {
+            estado: 'ENTREGADO',
+            cobrada: true,
+            cobrada_por: nombre,
+            hora_cobro: ahora,
+            entregadoEn: ahora
+          });
+        }
 
         if (rjSnap.exists()) {
           const rj = rjSnap.data();
@@ -463,20 +527,8 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           });
         }
 
-        infoEntrega = { e, tanda, efvoRendir, ahora };
+        infoEntrega = { e, tanda: tandaData, efvoRendir, ahora };
       });
-
-      if (infoEntrega?.tanda?.id) {
-        try {
-          await updateDoc(doc(db, 'tandas', infoEntrega.tanda.id), {
-            estado: 'ENTREGADO',
-            cobrada: true,
-            cobrada_por: nombre,
-            hora_cobro: infoEntrega.ahora,
-            entregadoEn: infoEntrega.ahora
-          });
-        } catch {}
-      }
 
       if (infoEntrega && infoEntrega.efvoRendir > 0) {
         await addDoc(collection(db, 'rendiciones'), {
