@@ -126,61 +126,16 @@ function graficoTorta(items, fmt = pesos) {
   return `<div class="torta-wrap"><svg width="130" height="130" viewBox="0 0 130 130" style="flex-shrink:0">${sectores}</svg><div class="leyenda">${leyenda}</div></div>`;
 }
 
-function graficoLineas(puntos, fmt = pesos, color = '#4da3e0') {
-  if (!puntos || !puntos.length) {
+function graficoBarras(items, fmt = pesos, color = '#4da3e0') {
+  const validos = (items || []).filter(x => Number(x.valor) > 0);
+  if (!validos.length) {
     return '<p style="color:var(--tenue)">Sin datos para mostrar.</p>';
   }
-  const w = 360, h = 175, padL = 14, padR = 14, padT = 22, padB = 34;
-  const maxV = Math.max(1, ...puntos.map(p => Number(p.valor) || 0));
-  const stepX = puntos.length > 1 ? (w - padL - padR) / (puntos.length - 1) : 0;
-
-  const coords = puntos.map((p, i) => {
-    const x = puntos.length === 1 ? w / 2 : padL + i * stepX;
-    const y = h - padB - ((Number(p.valor) || 0) / maxV) * (h - padT - padB);
-    return { x, y, ...p };
-  });
-
-  const polylinePts = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-  const nodos = coords.map(c => `
-    <line x1="${c.x.toFixed(1)}" y1="${h - padB}" x2="${c.x.toFixed(1)}" y2="${c.y.toFixed(1)}" stroke="#2d3846" stroke-dasharray="3,3"></line>
-    <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.5" fill="${color}"></circle>
-    <text x="${c.x.toFixed(1)}" y="${(c.y - 8).toFixed(1)}" text-anchor="middle" fill="#e9eef4" font-size="10">${esc(fmt(c.valor))}</text>
-    <text x="${c.x.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="#93a1b3" font-size="10">${esc(String(c.label).slice(0, 12))}</text>
-  `).join('');
-
-  return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
-    <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#34404f" stroke-width="1.5"></line>
-    <polyline fill="none" stroke="${color}" stroke-width="2.5" points="${polylinePts}"></polyline>
-    ${nodos}
-  </svg>`;
-}
-
-function graficoDispersionLineas(puntos, fmt = pesos) {
-  if (!puntos || !puntos.length) {
-    return '<p style="color:var(--tenue)">Sin datos para mostrar.</p>';
-  }
-  const w = 360, h = 180, padL = 16, padR = 16, padT = 24, padB = 38;
-  const maxV = Math.max(1, ...puntos.map(p => Number(p.valor) || 0));
-  const stepX = puntos.length > 1 ? (w - padL - padR) / (puntos.length - 1) : 0;
-
-  const coords = puntos.map((p, i) => {
-    const x = puntos.length === 1 ? w / 2 : padL + i * stepX;
-    const y = h - padB - ((Number(p.valor) || 0) / maxV) * (h - padT - padB);
-    return { x, y, color: PALETA[i % PALETA.length], ...p };
-  });
-
-  const lineaUnion = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
-  const elementos = coords.map(c => `
-    <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="6" fill="${c.color}" stroke="#10151c" stroke-width="1.5"></circle>
-    <text x="${c.x.toFixed(1)}" y="${(c.y - 9).toFixed(1)}" text-anchor="middle" fill="#e9eef4" font-size="10">${esc(fmt(c.valor))}</text>
-    <text x="${c.x.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="#93a1b3" font-size="9.5">${esc(String(c.label).slice(0, 15))}</text>
-  `).join('');
-
-  return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
-    <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#34404f" stroke-width="1.5"></line>
-    <polyline fill="none" stroke="#93a1b3" stroke-width="1.8" stroke-dasharray="4,3" points="${lineaUnion}"></polyline>
-    ${elementos}
-  </svg>`;
+  const maxV = Math.max(1, ...validos.map(x => Number(x.valor) || 0));
+  return validos.map(it => {
+    const pct = Math.max(2, (Number(it.valor) / maxV) * 100);
+    return `<div class="row"><span>${esc(it.label)}</span><i style="width:${pct.toFixed(1)}%;background:${color}"></i><b>${esc(fmt(it.valor))}</b></div>`;
+  }).join('');
 }
 
 function exportarPdfReporte({ titulo, subtitulo, filas }) {
@@ -415,7 +370,7 @@ function tablero(root) {
         .map(([label, valor]) => ({ label, valor }))
         .sort((a, b) => b.valor - a.valor);
 
-      const lineasProductos = [...porProd.entries()]
+      const barrasProductos = [...porProd.entries()]
         .map(([label, valor]) => ({ label, valor }))
         .sort((a, b) => b.valor - a.valor)
         .slice(0, 8);
@@ -426,7 +381,7 @@ function tablero(root) {
           return { label: jInfo ? `${jid} (${jInfo.cajero})` : jid, valor };
         });
 
-      const puntosPagoEntrega = [...porPagoEntrega.entries()]
+      const tortaPagoEntrega = [...porPagoEntrega.entries()]
         .map(([label, valor]) => ({ label, valor }))
         .sort((a, b) => b.valor - a.valor);
 
@@ -460,9 +415,9 @@ function tablero(root) {
       </div>
       <div class="gr">
         <div class="box"><h2>1. Torta por categoría</h2>${graficoTorta(tortaCategorias, pesos)}</div>
-        <div class="box"><h2>2. Líneas por productos</h2>${graficoLineas(lineasProductos, pesos, '#4da3e0')}</div>
+        <div class="box"><h2>2. Barras por productos</h2>${graficoBarras(barrasProductos, pesos, '#4da3e0')}</div>
         <div class="box"><h2>3. Torta por jornada</h2>${graficoTorta(tortaJornadas, pesos)}</div>
-        <div class="box"><h2>4. Método de pago y entrega (puntos y líneas)</h2>${graficoDispersionLineas(puntosPagoEntrega, pesos)}</div>
+        <div class="box"><h2>4. Torta método de pago y entrega</h2>${graficoTorta(tortaPagoEntrega, pesos)}</div>
         <div class="box"><h2>5. Torta por delivery</h2>${graficoTorta(tortaDelivery, pesos)}</div>
       </div>`;
 
