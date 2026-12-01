@@ -9,6 +9,7 @@ import {
   setDoc,
   addDoc,
   updateDoc,
+  deleteDoc,
   runTransaction
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
@@ -28,6 +29,10 @@ const fechaDia = s => {
 const diaActual = () => {
   const dias = ['DOMINGO', 'LUNES', 'MARTES', 'MIERCOLES', 'JUEVES', 'VIERNES', 'SABADO'];
   return dias[new Date().getDay()];
+};
+const parseDescuentaDe = val => {
+  if (Array.isArray(val)) return val.map(v => String(v || '').trim()).filter(Boolean);
+  return String(val || '').split(/[\/,+]/).map(v => v.trim()).filter(Boolean);
 };
 
 const CSS = `
@@ -54,7 +59,9 @@ const CSS2 = `
 .tp{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem;margin-bottom:.8rem}.cj button.sec{background:#2d3846;color:var(--txt)}.cj button.on{background:var(--acento);color:#06121d}
 .fl{display:grid;gap:.5rem;margin-bottom:.8rem}.bd{display:inline-block;padding:.1rem .6rem;border-radius:99px;background:#2d3846;font-size:.9rem}
 .rs button{display:flex;justify-content:space-between;width:100%;margin:.25rem 0;text-align:left;font-weight:500}
-.ln{display:grid;grid-template-columns:1fr auto;gap:.3rem .6rem;padding:.6rem 0;border-bottom:1px solid #2a3340}.ln .q{display:flex;gap:.4rem;align-items:center}.ln .q button{width:2.4rem;padding:.4rem}
+.ln{display:grid;grid-template-columns:1fr auto;gap:.3rem .6rem;padding:.6rem 0;border-bottom:1px solid #2a3340;align-items:center}.ln .q{display:flex;gap:.4rem;align-items:center}.ln .q button{width:2.4rem;padding:.4rem}
+.btn-lapiz{width:auto!important;padding:.25rem .45rem!important;font-size:.85rem;background:#2d3846!important;color:var(--alerta)!important;border-radius:6px!important;display:inline-flex;align-items:center;justify-content:center}
+.tag-ajustado{font-size:.75rem;color:var(--alerta);background:#151a22;border:1px solid var(--alerta);border-radius:5px;padding:.05rem .35rem;margin-left:.35rem}
 .tt{margin:.8rem 0}.tt div{display:flex;justify-content:space-between}.tt .g{font-size:1.4rem;font-weight:800}.ok{color:var(--exito)}
 .chk-manual,.chk-bonif{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.95rem;color:var(--acento);cursor:pointer}
 .chk-manual input,.chk-bonif input{width:auto!important}
@@ -151,14 +158,18 @@ function imprimirTicketDirecto(pedidoData) {
       </tr>
     </thead>
     <tbody>
-      ${items.map(i => `
+      ${items.map(i => {
+        const cant = Number(i.c || i.cant || 1);
+        const precioUnit = Number(i.p || i.precio || 0);
+        const marcaAjuste = i.ajuste_manual ? ' [Ajuste manual]' : '';
+        return `
         <tr>
-          <td class="cen">${i.c || i.cant || 1}</td>
-          <td>${escH(i.n || i.nombre || i.desc || i)}${i.op ? ' (' + escH(i.op) + ')' : ''}</td>
-          <td class="num">${pForm(i.p || i.precio || 0)}</td>
-          <td class="num">${pForm((i.p || i.precio || 0) * (i.c || i.cant || 1))}</td>
-        </tr>
-      `).join('')}
+          <td class="cen">${cant}</td>
+          <td>${escH(i.n || i.nombre || i.desc || i)}${i.op ? ' (' + escH(i.op) + ')' : ''}${escH(marcaAjuste)}</td>
+          <td class="num">${pForm(precioUnit)}</td>
+          <td class="num">${pForm(precioUnit * cant)}</td>
+        </tr>`;
+      }).join('')}
     </tbody>
   </table>
 
@@ -397,6 +408,25 @@ async function moverStockSocio(productoKey, delta, tipoMov, idCuenta, usuario) {
   });
 }
 
+function obtenerClavesDescuentoItem(item, socioMap = {}) {
+  const soc = socioMap[_U(item.n)] || null;
+  const rawDesc = Array.isArray(item.descuenta_de) && item.descuenta_de.length
+    ? item.descuenta_de
+    : (soc && soc.descuenta_de?.length ? soc.descuenta_de : (Array.isArray(item.ops) ? item.ops : []));
+  const listaDesc = parseDescuentaDe(rawDesc);
+
+  if (listaDesc.length > 0) {
+    return listaDesc.map(k => _U(k));
+  }
+  if (item.op) {
+    return [_U(item.op)];
+  }
+  if (_U(item.t || soc?.tipo) === 'BEBIDA' && item.n) {
+    return [_U(item.n)];
+  }
+  return [];
+}
+
 async function cargarDatosCajero() {
   await authReady;
   const [cliSnap, prodSnap, socioSnap, stockSnap, regSnap, tarSnap, cfgSnap] = await Promise.all([
@@ -427,9 +457,7 @@ async function cargarDatosCajero() {
       parte_nuestra: Number(x.parte_nuestra || 0),
       parte_socio: Number(x.parte_socio || 0),
       suma_puntos: x.suma_puntos === true || _U(x.suma_puntos) === 'SI',
-      descuenta_de: Array.isArray(x.descuenta_de)
-        ? x.descuenta_de
-        : String(x.descuenta_de || '').split('/').map(v => v.trim()).filter(Boolean),
+      descuenta_de: parseDescuentaDe(x.descuenta_de),
       unidades: Number(x.unidades || 1) || 1
     };
   });
@@ -466,6 +494,7 @@ async function cargarDatosCajero() {
     const soc = socioMap[_U(nombre)];
     const esPromo = x.promo === true || _U(x.promo) === 'SI' || /^PROMO\b|^FLASH/i.test(nombre);
     const disp = x.disponible !== false && _U(x.disponible) !== 'NO' && x.disp !== false;
+    const descArr = parseDescuentaDe(x.descuenta_de ?? (soc ? soc.descuenta_de : x.ops));
 
     catalogo.push({
       id: d.id,
@@ -480,8 +509,9 @@ async function cargarDatosCajero() {
       parte_nuestra: soc ? soc.parte_nuestra : Number(x.precio ?? x.p ?? 0),
       parte_socio: soc ? soc.parte_socio : 0,
       suma_puntos: soc ? soc.suma_puntos : true,
-      ops: soc ? soc.descuenta_de : (Array.isArray(x.ops) ? x.ops : []),
-      unidades: soc ? soc.unidades : 1
+      descuenta_de: descArr,
+      ops: descArr,
+      unidades: Number(x.unidades ?? (soc ? soc.unidades : 1)) || 1
     });
   });
 
@@ -570,7 +600,7 @@ async function panel(root, ses) {
 </div>`;
 
   const el = root.querySelector('#carga'), mon = { mesas: [] }, $ = q => root.querySelector(q);
-  let ctl = { mesas() {}, cobrarMesa() {} };
+  let ctl = { mesas() {}, cobrarMesa() {}, cargarParaModificar() {} };
   let D = { clientes: [], catalogo: [], socioMap: {}, stock: {}, cats: ['BURGERS', 'PIZZAS'], reglas: [], tarifas_envio: [], config: {}, bloqStock: true, dia: diaActual() };
 
   try {
@@ -581,6 +611,7 @@ async function panel(root, ses) {
   }
 
   let todasTandasJornada = [];
+  let enviosSnapshotDocs = [];
   const TIPOS_ETQ = { SALON: 'Salón', RETIRO: 'Retiro', DELIVERY: 'Delivery' };
 
   const renderHistorialVentas = () => {
@@ -606,7 +637,7 @@ async function panel(root, ses) {
 <div class="hist-fecha">${esc(dia)}</div>
 ${lista.map(t => {
   const cancelada = _U(t.estado) === 'CANCELADO' || _U(t.estado_cocina) === 'CANCELADA';
-  const prodTxt = (t.items || []).map(i => `${i.c || i.cant || 1}x ${i.n || i.nombre}${i.op ? ' (' + i.op + ')' : ''}`).join(', ') || 'Sin detalle';
+  const prodTxt = (t.items || []).map(i => `${i.c || i.cant || 1}x ${i.n || i.nombre}${i.op ? ' (' + i.op + ')' : ''}${i.ajuste_manual ? ' [Ajuste manual]' : ''}`).join(', ') || 'Sin detalle';
   const tipoTxt = TIPOS_ETQ[_U(t.tipo)] || (t.tipo || 'Pedido');
   const motivo = t.motivo_cancelacion || t.motivo || 'Sin motivo especificado';
   return `
@@ -656,6 +687,34 @@ ${lista.map(t => {
   if ($('#btnCloseStock')) $('#btnCloseStock').onclick = () => drawer.classList.remove('open');
   if ($('#searchStock')) $('#searchStock').oninput = (e) => renderStock(e.target.value);
 
+  const devolverStockTanda = async (tanda) => {
+    for (const i of (tanda.itemsRaw || tanda.items || [])) {
+      const claves = obtenerClavesDescuentoItem(i, D.socioMap);
+      const mult = Number(i.unidades || D.socioMap[_U(i.n)]?.unidades || 1) || 1;
+      const cantDevolver = (Number(i.c || i.cant || 1)) * mult;
+      for (const stockKey of claves) {
+        if (stockKey && cantDevolver > 0) {
+          await moverStockSocio(stockKey, cantDevolver, 'DEVOLUCION', tanda.cuenta || tanda.id, ses.nombre);
+        }
+      }
+    }
+  };
+
+  const eliminarEnvioAsociado = async (tandaId, cuenta) => {
+    const relacionados = enviosSnapshotDocs.filter(e => (tandaId && e.id_tanda === tandaId) || (cuenta && e.id_cuenta === cuenta));
+    await Promise.all(relacionados.map(e => deleteDoc(doc(db, 'envios', e.id)).catch(() => {})));
+  };
+
+  const puedeEditarOCancelar = (t) => {
+    const est = _U(t.estado);
+    const estCoc = _U(t.estado_cocina);
+    if (est === 'CANCELADO' || estCoc === 'CANCELADA') return false;
+    if (est === 'ENTREGADO') return false;
+    if (t.cobrada === true) return false;
+    if (t.a_cocina !== false && (est === 'LISTA' || estCoc === 'LISTA')) return false;
+    return true;
+  };
+
   const ETQ = { RECIBIDA: 'En espera', EN_PREPARACION: 'Preparando', LISTA: 'Listo', EN_CAMINO: 'En camino' };
   let R = { cocina: [], repartos: [], rendir: [] }, listos = null, entregados = null;
   const flash = new Set();
@@ -668,21 +727,48 @@ ${lista.map(t => {
 
   const pintar = () => {
     if (!$('#mc')) return;
-    $('#mc').innerHTML = R.cocina.map(t => `
+    $('#mc').innerHTML = R.cocina.map(t => {
+      const editable = puedeEditarOCancelar(t);
+      return `
 <div class="mi ${t.estado} ${flash.has(t.id) ? 'flash' : ''}">
 <b>${esc(t.tit || t.cliente || 'Pedido')}</b><span>${ETQ[t.estado] || esc(t.estado)}</span>
 <small>${esc(t.tipo || 'SALON')}, hace ${hace(t.hora_envio || t.fecha)} ${t.resumen ? '<br>' + esc(t.resumen) : ''}</small>
-${t.estado === 'RECIBIDA' ? `<button class="sec" data-x="${esc(t.id)}" style="grid-column:1/3;padding:.4rem;margin-top:.4rem">Cancelar tanda</button>` : ''}
-</div>`).join('') || '<p style="color:var(--tenue)">Sin pedidos en cocina.</p>';
+${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4rem">
+  <button type="button" class="sec" data-mod="${esc(t.id)}" style="padding:.4rem">Modificar</button>
+  <button type="button" class="sec" data-x="${esc(t.id)}" style="padding:.4rem">Cancelar</button>
+</div>` : ''}
+</div>`;
+    }).join('') || '<p style="color:var(--tenue)">Sin pedidos en cocina.</p>';
+
+    $('#mc').querySelectorAll('[data-mod]').forEach(b => b.onclick = async () => {
+      const tanda = R.cocina.find(x => x.id === b.dataset.mod);
+      if (!tanda || !puedeEditarOCancelar(tanda)) {
+        alert('Este pedido ya fue finalizado o cobrado y no se puede modificar.');
+        return;
+      }
+      await devolverStockTanda(tanda);
+      await eliminarEnvioAsociado(tanda.id, tanda.cuenta);
+      await deleteDoc(doc(db, 'tandas', tanda.id));
+      await addDoc(collection(db, 'eventos'), {
+        fecha_hora: fmtLocal(),
+        id_jornada: ses.j,
+        entidad: 'TANDA',
+        id_entidad: tanda.id,
+        de_estado: tanda.estado,
+        a_estado: 'MODIFICANDO',
+        usuario: ses.nombre,
+        detalle: 'Regresó a carga para modificar'
+      });
+      ctl.cargarParaModificar(tanda.rawDoc || tanda);
+    });
 
     $('#mc').querySelectorAll('[data-x]').forEach(b => b.onclick = async () => {
       const tanda = R.cocina.find(x => x.id === b.dataset.x);
-      if (!tanda) return;
-      if (tanda.estado !== 'RECIBIDA') {
-        alert('Cocina ya empezó a preparar este pedido. No se puede cancelar desde acá.');
+      if (!tanda || !puedeEditarOCancelar(tanda)) {
+        alert('Este pedido ya fue finalizado o cobrado. No se puede cancelar desde acá.');
         return;
       }
-      if (!confirm('¿Seguro que querés cancelar esta tanda?')) return;
+      if (!confirm('¿Seguro que querés cancelar este pedido?')) return;
       const m = prompt('Motivo de la cancelación:');
       if (!m || !m.trim()) return;
 
@@ -694,22 +780,17 @@ ${t.estado === 'RECIBIDA' ? `<button class="sec" data-x="${esc(t.id)}" style="gr
         canceladoEn: fmtLocal()
       });
 
-      for (const i of (tanda.itemsRaw || [])) {
-        const soc = D.socioMap[_U(i.n)];
-        if (!soc) continue;
-        const stockKey = i.op || (soc.tipo === 'BEBIDA' ? i.n : '');
-        if (stockKey) {
-          const cantDevolver = (Number(i.c) || 1) * (soc.descuenta_de.length ? soc.unidades : 1);
-          await moverStockSocio(stockKey, cantDevolver, 'DEVOLUCION', tanda.cuenta || tanda.id, ses.nombre);
-        }
-      }
+      await devolverStockTanda(tanda);
+
+      const relEnvios = enviosSnapshotDocs.filter(e => (tanda.id && e.id_tanda === tanda.id) || (tanda.cuenta && e.id_cuenta === tanda.cuenta));
+      await Promise.all(relEnvios.map(e => updateDoc(doc(db, 'envios', e.id), { estado_reparto: 'CANCELADO' }).catch(() => {})));
 
       await addDoc(collection(db, 'eventos'), {
         fecha_hora: fmtLocal(),
         id_jornada: ses.j,
         entidad: 'TANDA',
         id_entidad: tanda.id,
-        de_estado: 'RECIBIDA',
+        de_estado: tanda.estado,
         a_estado: 'CANCELADA',
         usuario: ses.nombre,
         detalle: m.trim()
@@ -787,7 +868,6 @@ ${t.estado === 'RECIBIDA' ? `<button class="sec" data-x="${esc(t.id)}" style="gr
   };
 
   let tandasSnapshotDocs = [];
-  let enviosSnapshotDocs = [];
 
   const recalcularStats = () => {
     let venta_comidas = 0;
@@ -847,14 +927,18 @@ ${t.estado === 'RECIBIDA' ? `<button class="sec" data-x="${esc(t.id)}" style="gr
       .filter(t => t.a_cocina !== false && t.estado !== 'ENTREGADO')
       .map(t => ({
         id: t.id,
+        rawDoc: t,
         cuenta: t.cuenta,
         estado: t.estado,
+        estado_cocina: t.estado_cocina,
+        cobrada: t.cobrada,
+        a_cocina: t.a_cocina,
         tit: t.tipo === 'SALON' ? `Mesa ${t.mesa || ''}` : (t.cliente || 'Pedido'),
         cliente: t.cliente,
         tipo: t.tipo,
         hora_envio: t.hora_envio || t.fecha,
         itemsRaw: t.items || [],
-        resumen: (t.items || []).map(i => `${i.c}x ${i.n}${i.op ? ' (' + i.op + ')' : ''}`).join(', ')
+        resumen: (t.items || []).map(i => `${i.c}x ${i.n}${i.op ? ' (' + i.op + ')' : ''}${i.ajuste_manual ? ' [Ajuste manual]' : ''}`).join(', ')
       }))
       .sort((a, b) => String(a.hora_envio || '').localeCompare(String(b.hora_envio || '')));
 
@@ -862,8 +946,9 @@ ${t.estado === 'RECIBIDA' ? `<button class="sec" data-x="${esc(t.id)}" style="gr
     tandasSnapshotDocs.filter(t => t.tipo === 'SALON' && !t.cobrada).forEach(t => {
       const mKey = String(t.mesa || '').trim();
       if (!mKey) return;
-      const prev = mesasMap.get(mKey) || { mesa: mKey, total: 0 };
+      const prev = mesasMap.get(mKey) || { mesa: mKey, total: 0, tandas: [] };
       prev.total += Number(t.total || 0);
+      prev.tandas.push(t);
       mesasMap.set(mKey, prev);
     });
     mon.mesas = [...mesasMap.values()];
@@ -991,10 +1076,10 @@ function carga(el, D, ses, mon) {
 
   const calc = () => {
     const L = Object.values(S.items);
-    const sub = L.reduce((s, i) => s + i.p * i.c, 0);
+    const sub = L.reduce((s, i) => s + Number(i.p || 0) * Number(i.c || 1), 0);
     const des = L
       .filter(i => (D.cats || []).includes(_U(i.cat)) && _U(i.t || 'COMIDA') === 'COMIDA' && !i.promo && !/^PROMO\b|^FLASH/i.test(i.n))
-      .reduce((s, i) => s + i.p * i.c, 0);
+      .reduce((s, i) => s + Number(i.p || 0) * Number(i.c || 1), 0);
 
     const tieneCombo = L.some(i => _U(i.t) === 'COMBO' || _U(i.cat) === 'COMBO');
 
@@ -1071,12 +1156,49 @@ ${S.tipo === 'DELIVERY' ? `
     }
   };
 
+  const ajustarPrecioLinea = (key) => {
+    const item = S.items[key];
+    if (!item) return;
+    const base = item.precioOriginal !== undefined ? item.precioOriginal : item.p;
+    const entrada = prompt(
+      `Ajustar precio unitario de "${item.n}" (Original: $${base}, Cant: ${item.c}). Dejá vacío o poné el mismo valor para restaurar:`,
+      String(item.p)
+    );
+    if (entrada === null) return;
+    const limpio = entrada.trim();
+    if (limpio === '' || Number(limpio) === Number(base)) {
+      item.precioOriginal = base;
+      item.p = Number(base);
+      item.ajuste_manual = false;
+    } else {
+      const nuevoPrecio = Number(limpio);
+      if (isNaN(nuevoPrecio) || nuevoPrecio < 0) {
+        alert('Ingresá un precio válido.');
+        return;
+      }
+      item.precioOriginal = base;
+      item.p = nuevoPrecio;
+      item.ajuste_manual = true;
+    }
+    lineas();
+  };
+
   const lineas = () => {
     if (!$('#car')) return;
-    $('#car').innerHTML = Object.values(S.items).map(i => `<div class="ln"><b>${esc(i.n)} ${i.op ? `<small style="color:var(--acento)">(${esc(i.op)})</small>` : ''}</b><div class="q"><button type="button" class="sec" data-m="${esc(i.key)}">-</button>${i.c}<button type="button" class="sec" data-p="${esc(i.key)}">+</button></div>
-<input data-o="${esc(i.key)}" placeholder="Nota para cocina" value="${esc(i.o)}"><span>${pesos(i.p * i.c)}</span></div>`).join('');
+    $('#car').innerHTML = Object.values(S.items).map(i => `
+<div class="ln">
+  <div>
+    <b>${esc(i.n)}</b> ${i.op ? `<small style="color:var(--acento)">(${esc(i.op)})</small>` : ''}
+    ${i.ajuste_manual ? `<span class="tag-ajustado">Ajuste manual</span>` : ''}
+    <button type="button" class="btn-lapiz" data-ed="${esc(i.key)}" title="Ajustar precio manualmente">✏️</button>
+  </div>
+  <div class="q"><button type="button" class="sec" data-m="${esc(i.key)}">-</button>${i.c}<button type="button" class="sec" data-p="${esc(i.key)}">+</button></div>
+  <input data-o="${esc(i.key)}" placeholder="Nota para cocina" value="${esc(i.o)}">
+  <span>${pesos(i.p * i.c)}</span>
+</div>`).join('');
     $('#car').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { const i = S.items[b.dataset.m]; if (--i.c <= 0) delete S.items[b.dataset.m]; lineas(); });
     $('#car').querySelectorAll('[data-p]').forEach(b => b.onclick = () => { S.items[b.dataset.p].c++; lineas(); });
+    $('#car').querySelectorAll('[data-ed]').forEach(b => b.onclick = () => ajustarPrecioLinea(b.dataset.ed));
     $('#car').querySelectorAll('[data-o]').forEach(b => b.oninput = () => S.items[b.dataset.o].o = b.value);
     totales();
   };
@@ -1149,6 +1271,8 @@ ${S.tipo === 'DELIVERY' ? `
         key,
         n: nom,
         p: pre,
+        precioOriginal: pre,
+        ajuste_manual: false,
         c: 1,
         o: '',
         cat: 'MANUAL',
@@ -1158,6 +1282,7 @@ ${S.tipo === 'DELIVERY' ? `
         parte_nuestra: pre,
         parte_socio: 0,
         suma_puntos: true,
+        descuenta_de: [],
         ops: [],
         unidades: 1,
         op: ''
@@ -1225,31 +1350,48 @@ ${S.tipo === 'DELIVERY' ? `
     const L = (q ? base.filter(p => _U(p.n).includes(q) || _U(p.cat).includes(q)) : f ? base : (D.catalogo || []).filter(p => p.disp)).slice(0, 15);
     if (!$('#res')) return;
     $('#res').innerHTML = L.map(p => {
-      const stKey = p.ops && p.ops.length === 1 ? _U(p.ops[0]) : _U(p.n);
-      const infoStock = (D.stock && D.stock[stKey]) ? D.stock[stKey].stock : null;
+      const clavesDesc = obtenerClavesDescuentoItem(p, D.socioMap);
+      const stKey = clavesDesc.length === 1 ? clavesDesc[0] : (clavesDesc.length === 0 ? _U(p.n) : '');
+      const infoStock = (stKey && D.stock && D.stock[stKey]) ? D.stock[stKey].stock : null;
       const tieneStock = infoStock !== null;
-      const stockTxt = tieneStock ? `${infoStock} un.` : (p.ops && p.ops.length > 1 ? 'Elegir bebida' : 'N/D');
+      const stockTxt = tieneStock ? `${infoStock} un.` : (clavesDesc.length > 1 ? `Desc: ${clavesDesc.join(' + ')}` : 'N/D');
       const estiloStock = tieneStock && infoStock <= 3 ? 'background:var(--alerta);color:#06121d' : 'background:#2d3846;color:var(--exito)';
       return `<button type="button" class="sec" data-n="${esc(p.n)}">
-<span>${esc(p.n)} <small>${esc(p.cat)}</small><span class="lbl-stock-cat" style="${estiloStock}">${stockTxt}</span></span>
+<span>${esc(p.n)} <small>${esc(p.cat)}</small><span class="lbl-stock-cat" style="${estiloStock}">${esc(stockTxt)}</span></span>
 <span>${pesos(p.p)}</span>
 </button>`;
     }).join('');
     $('#res').querySelectorAll('button').forEach(b => b.onclick = () => {
       const p = (D.catalogo || []).find(x => x.n === b.dataset.n);
       if (!p) return;
+      const descList = obtenerClavesDescuentoItem(p, D.socioMap);
       let opElegida = '';
-      if (p.ops && p.ops.length === 1) {
-        opElegida = p.ops[0];
-      } else if (p.ops && p.ops.length > 1) {
-        const txt = p.ops.map((o, idx) => `${idx + 1}. ${o}`).join('\n');
+      if (descList.length === 1 && p.t === 'BEBIDA') {
+        opElegida = descList[0];
+      } else if (descList.length > 1 && p.t === 'BEBIDA' && !p.promo && !/^PROMO\b|^FLASH/i.test(p.n)) {
+        const txt = descList.map((o, idx) => `${idx + 1}. ${o}`).join('\n');
         const sel = prompt(`Elegí la opción de bebida para ${p.n}:\n${txt}`, '1');
         const idx = parseInt(sel, 10) - 1;
-        if (isNaN(idx) || !p.ops[idx]) return alert('Opción inválida.');
-        opElegida = p.ops[idx];
+        if (isNaN(idx) || !descList[idx]) return alert('Opción inválida.');
+        opElegida = descList[idx];
       }
       const key = opElegida ? `${p.n}_${opElegida}` : p.n;
-      (S.items[key] ??= { key, ...p, op: opElegida, c: 0, o: '' }).c++;
+      const precioBase = Number(p.p || 0);
+      if (!S.items[key]) {
+        S.items[key] = {
+          key,
+          ...p,
+          p: precioBase,
+          precioOriginal: precioBase,
+          ajuste_manual: false,
+          descuenta_de: descList,
+          op: opElegida,
+          c: 1,
+          o: ''
+        };
+      } else {
+        S.items[key].c++;
+      }
       $('#q').value = ''; $('#res').innerHTML = ''; lineas();
     });
   };
@@ -1263,10 +1405,18 @@ ${S.tipo === 'DELIVERY' ? `
 
   const obtenerDatosActuales = () => {
     const c = calc();
-    const itemsParaTicket = Object.values(S.items).map(i => ({ n: i.n, c: i.c, p: i.p, o: i.o, op: i.op }));
-    const notaDescuento = (c.sinDescuentoPorCombo || c.avisoComboParcial)
-      ? 'Descuento no aplicable en combos'
-      : '';
+    const itemsParaTicket = Object.values(S.items).map(i => ({
+      n: i.n,
+      c: i.c,
+      p: i.p,
+      o: i.o,
+      op: i.op,
+      ajuste_manual: !!i.ajuste_manual
+    }));
+    const tieneAjuste = itemsParaTicket.some(i => i.ajuste_manual);
+    const notas = [];
+    if (c.sinDescuentoPorCombo || c.avisoComboParcial) notas.push('Descuento no aplicable en combos');
+    if (tieneAjuste) notas.push('Incluye ajuste manual de precio');
     return {
       tipo: S.tipo,
       mesa: val('#mesa'),
@@ -1278,7 +1428,7 @@ ${S.tipo === 'DELIVERY' ? `
       envio: c.envioCliente,
       envio_bonificado: c.gratis || c.bonificado,
       total_descuento: c.ahorroDescuento,
-      nota_descuento: notaDescuento,
+      nota_descuento: notas.join(' · '),
       total: c.total,
       ahorro: c.ahorro
     };
@@ -1293,6 +1443,63 @@ ${S.tipo === 'DELIVERY' ? `
       imprimirTicketDirecto(obtenerDatosActuales());
     };
   }
+
+  const cargarParaModificar = (tandaOrig) => {
+    if (!tandaOrig) return;
+    const tTipo = _U(tandaOrig.tipo) || 'SALON';
+    tipo(tTipo);
+    S.items = {};
+    (tandaOrig.items || []).forEach((it, idx) => {
+      const nProd = String(it.n || it.nombre || `Item ${idx + 1}`).trim();
+      const opProd = String(it.op || '').trim();
+      const key = opProd ? `${nProd}_${opProd}` : `${nProd}_${idx}`;
+      const precioActual = Number(it.p ?? it.precio ?? 0);
+      const precioOrig = Number(it.precio_original ?? it.precioOriginal ?? precioActual);
+      S.items[key] = {
+        key,
+        n: nProd,
+        p: precioActual,
+        precioOriginal: precioOrig,
+        ajuste_manual: Boolean(it.ajuste_manual || precioActual !== precioOrig),
+        c: Number(it.c || it.cant || 1),
+        o: String(it.o || '').trim(),
+        op: opProd,
+        cat: it.cat || 'GENERAL',
+        t: it.t || 'COMIDA',
+        a_cocina: it.a_cocina !== false,
+        detalle_cocina: '',
+        parte_nuestra: Number(it.parte_nuestra ?? precioActual),
+        parte_socio: Number(it.parte_socio ?? 0),
+        suma_puntos: it.suma_puntos !== false,
+        descuenta_de: parseDescuentaDe(it.descuenta_de),
+        ops: parseDescuentaDe(it.descuenta_de),
+        unidades: Number(it.unidades || 1) || 1
+      };
+    });
+
+    if (tTipo === 'SALON' && $('#mesa')) {
+      $('#mesa').value = tandaOrig.mesa || '';
+    } else if ($('#nom')) {
+      const cliNombre = String(tandaOrig.cliente || '').replace(/^MESA\s+/i, '').trim();
+      $('#nom').value = cliNombre;
+      if (tTipo === 'DELIVERY') {
+        if ($('#tel')) $('#tel').value = tandaOrig.telefono || '';
+        if ($('#dir')) $('#dir').value = tandaOrig.direccion || '';
+        if ($('#km')) $('#km').value = tandaOrig.km || '';
+        if (tandaOrig.costo_envio_repartidor !== undefined && $('#mon')) {
+          $('#mon').value = tandaOrig.costo_envio_repartidor;
+        }
+        if ($('#chkBonificado')) {
+          $('#chkBonificado').checked = Boolean(tandaOrig.envioBonificado || tandaOrig.envio_sin_cargo === 'SI');
+        }
+      }
+    }
+    lineas();
+    if ($('#er')) {
+      $('#er').className = 'ok';
+      $('#er').textContent = `Modificando pedido ${tandaOrig.cuenta || ''}. Editá y hacé clic en CARGAR PEDIDO.`;
+    }
+  };
 
   if ($('#env')) {
     $('#env').onclick = async () => {
@@ -1313,11 +1520,13 @@ ${S.tipo === 'DELIVERY' ? `
 
       const demanda = {};
       itemsArr.forEach(i => {
-        const stockKey = _U(i.op || (i.t === 'BEBIDA' ? i.n : ''));
-        if (stockKey) {
-          const mult = (i.ops && i.ops.length) ? (Number(i.unidades) || 1) : 1;
-          demanda[stockKey] = (demanda[stockKey] || 0) + i.c * mult;
-        }
+        const clavesDesc = obtenerClavesDescuentoItem(i, D.socioMap);
+        const mult = Number(i.unidades || D.socioMap[_U(i.n)]?.unidades || 1) || 1;
+        clavesDesc.forEach(stockKey => {
+          if (stockKey) {
+            demanda[stockKey] = (demanda[stockKey] || 0) + Number(i.c || 1) * mult;
+          }
+        });
       });
       if (D.bloqStock) {
         for (const k of Object.keys(demanda)) {
@@ -1336,12 +1545,16 @@ ${S.tipo === 'DELIVERY' ? `
         const notaCompleta = [
           i.a_cocina && i.detalle_cocina ? i.detalle_cocina : '',
           i.op ? 'Bebida: ' + i.op : '',
+          i.ajuste_manual ? 'Ajuste manual de precio' : '',
           i.o || ''
         ].filter(Boolean).join(' - ');
+        const precioOrig = i.precioOriginal !== undefined ? Number(i.precioOriginal) : Number(i.p);
         return {
           n: i.n,
           c: i.c,
-          p: i.p,
+          p: Number(i.p),
+          precio_original: precioOrig,
+          ajuste_manual: Boolean(i.ajuste_manual || Number(i.p) !== precioOrig),
           o: notaCompleta,
           op: i.op || '',
           t: i.t || 'COMIDA',
@@ -1349,7 +1562,9 @@ ${S.tipo === 'DELIVERY' ? `
           a_cocina: i.a_cocina !== false,
           parte_nuestra: Number(i.parte_nuestra ?? i.p ?? 0),
           parte_socio: Number(i.parte_socio ?? 0),
-          suma_puntos: i.suma_puntos !== false
+          suma_puntos: i.suma_puntos !== false,
+          descuenta_de: obtenerClavesDescuentoItem(i, D.socioMap),
+          unidades: Number(i.unidades || 1) || 1
         };
       });
 
@@ -1443,7 +1658,7 @@ ${S.tipo === 'DELIVERY' ? `
   }
 
   tipo('SALON'); lineas();
-  return { mesas, cobrarMesa };
+  return { mesas, cobrarMesa, cargarParaModificar };
 }
 
 async function cierre(root, ses) {
