@@ -21,16 +21,19 @@ const fmtLocal = (d = new Date()) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 
+const PALETA = ['#4da3e0', '#56c48f', '#f0b13c', '#e56b6f', '#9b72cf', '#4ecdc4', '#f78c6b', '#8ac926'];
+
 const CSS = `
-.ad{--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--acento:#4da3e0;--ok:#56c48f;--aviso:#f0b13c;max-width:70rem;margin:0 auto;padding:1rem;color:var(--txt);font:16px/1.4 system-ui,sans-serif}
+.ad{--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--acento:#4da3e0;--ok:#56c48f;--aviso:#f0b13c;max-width:74rem;margin:0 auto;padding:1rem;color:var(--txt);font:16px/1.4 system-ui,sans-serif}
 .ad h1{margin:.2rem 0 1rem}.ad h2{font-size:1.05rem;color:var(--tenue);margin:0 0 .6rem}.ad button,.ad input,.ad select{font:inherit;border-radius:10px;border:2px solid #34404f;background:#10151c;color:var(--txt);padding:.6rem .8rem}
 .ad button{background:var(--acento);color:#06121d;font-weight:700;border:0;cursor:pointer}.ad button.sec{background:#2d3846;color:var(--txt)}.ad .pin{max-width:22rem;margin:12vh auto;text-align:center}.ad .pin input{width:100%;margin:.8rem 0;text-align:center;font-size:1.6rem;letter-spacing:.4rem}
 .ad .bar{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem;align-items:end}.ad .bar label{display:block;color:var(--tenue);font-size:.85rem}.ad .err{color:var(--aviso)}
 .ad .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.6rem;margin-bottom:1rem}.ad .kpi,.ad .box{background:var(--card);border-radius:12px;padding:.9rem}.ad .kpi b{display:block;font-size:1.5rem}.ad .kpi span{color:var(--tenue)}
-.ad .gr{display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:.8rem}.ad .row{display:grid;grid-template-columns:9rem 1fr auto;gap:.5rem;align-items:center;margin:.3rem 0}.ad .row i{display:block;height:.9rem;border-radius:6px;background:var(--acento)}
-.ad .dias{display:flex;align-items:flex-end;gap:.25rem;height:10rem;overflow-x:auto}.ad .dias div{flex:1;min-width:1.6rem;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;height:100%;font-size:.7rem;color:var(--tenue)}.ad .dias i{display:block;width:100%;background:var(--ok);border-radius:4px 4px 0 0}
-.ad table{width:100%;border-collapse:collapse}.ad td,.ad th{padding:.4rem .3rem;text-align:right;border-bottom:1px solid #2a3340}.ad td:first-child,.ad th:first-child{text-align:left}.ad .off{opacity:.5}
-@media print{body{background:#fff!important}#main-nav,.np{display:none!important}.ad{--card:#fff;--txt:#000;--tenue:#444;color:#000}.ad .kpi,.ad .box{border:1px solid #ccc}}`;
+.ad .gr{display:grid;grid-template-columns:repeat(auto-fit,minmax(21rem,1fr));gap:.8rem}.ad .row{display:grid;grid-template-columns:9rem 1fr auto;gap:.5rem;align-items:center;margin:.3rem 0}.ad .row i{display:block;height:.9rem;border-radius:6px;background:var(--acento)}
+.ad .torta-wrap{display:flex;align-items:center;gap:.9rem;flex-wrap:wrap;min-height:11rem}.ad .leyenda{display:flex;flex-direction:column;gap:.35rem;font-size:.88rem;flex:1;min-width:9rem}.ad .ley-item{display:flex;align-items:center;gap:.45rem;justify-content:space-between}.ad .ley-izq{display:flex;align-items:center;gap:.45rem}.ad .dot{width:.75rem;height:.75rem;border-radius:50%;display:inline-block;flex-shrink:0}
+.ad .chart-svg{width:100%;height:13rem;display:block;background:#161c24;border-radius:10px}
+.ad table{width:100%;border-collapse:collapse}.ad td,.ad th{padding:.4rem .35rem;text-align:right;border-bottom:1px solid #2a3340;font-size:.9rem}.ad td:first-child,.ad th:first-child{text-align:left}.ad .off{opacity:.5}
+@media print{body{background:#fff!important}#main-nav,.np{display:none!important}.ad{--card:#fff;--txt:#000;--tenue:#444;color:#000}.ad .kpi,.ad .box{border:1px solid #ccc}.ad .chart-svg{background:#fff}}`;
 
 export function mount(root) {
   sessionStorage.getItem('admin_t') ? tablero(root) : login(root);
@@ -87,6 +90,136 @@ function login(root, aviso = '') {
   };
 }
 
+function graficoTorta(items, fmt = pesos) {
+  const validos = (items || []).filter(x => Number(x.valor) > 0);
+  const total = validos.reduce((s, x) => s + Number(x.valor), 0);
+  if (!validos.length || total <= 0) {
+    return '<p style="color:var(--tenue)">Sin datos para mostrar.</p>';
+  }
+
+  let acc = 0;
+  const cx = 65, cy = 65, r = 54;
+  const polar = (angRad) => [cx + r * Math.cos(angRad), cy + r * Math.sin(angRad)];
+
+  const sectores = validos.map((it, idx) => {
+    const frac = Number(it.valor) / total;
+    const startA = acc * Math.PI * 2 - Math.PI / 2;
+    acc += frac;
+    const endA = acc * Math.PI * 2 - Math.PI / 2;
+    const color = PALETA[idx % PALETA.length];
+
+    if (frac >= 0.9999) {
+      return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${color}"></circle>`;
+    }
+    const [x1, y1] = polar(startA);
+    const [x2, y2] = polar(endA);
+    const largeArc = frac > 0.5 ? 1 : 0;
+    return `<path d="M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z" fill="${color}"></path>`;
+  }).join('');
+
+  const leyenda = validos.map((it, idx) => {
+    const color = PALETA[idx % PALETA.length];
+    const pct = Math.round((Number(it.valor) / total) * 100);
+    return `<div class="ley-item"><span class="ley-izq"><i class="dot" style="background:${color}"></i><span>${esc(it.label)}</span></span><b>${fmt(it.valor)} (${pct}%)</b></div>`;
+  }).join('');
+
+  return `<div class="torta-wrap"><svg width="130" height="130" viewBox="0 0 130 130" style="flex-shrink:0">${sectores}</svg><div class="leyenda">${leyenda}</div></div>`;
+}
+
+function graficoLineas(puntos, fmt = pesos, color = '#4da3e0') {
+  if (!puntos || !puntos.length) {
+    return '<p style="color:var(--tenue)">Sin datos para mostrar.</p>';
+  }
+  const w = 360, h = 175, padL = 14, padR = 14, padT = 22, padB = 34;
+  const maxV = Math.max(1, ...puntos.map(p => Number(p.valor) || 0));
+  const stepX = puntos.length > 1 ? (w - padL - padR) / (puntos.length - 1) : 0;
+
+  const coords = puntos.map((p, i) => {
+    const x = puntos.length === 1 ? w / 2 : padL + i * stepX;
+    const y = h - padB - ((Number(p.valor) || 0) / maxV) * (h - padT - padB);
+    return { x, y, ...p };
+  });
+
+  const polylinePts = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const nodos = coords.map(c => `
+    <line x1="${c.x.toFixed(1)}" y1="${h - padB}" x2="${c.x.toFixed(1)}" y2="${c.y.toFixed(1)}" stroke="#2d3846" stroke-dasharray="3,3"></line>
+    <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4.5" fill="${color}"></circle>
+    <text x="${c.x.toFixed(1)}" y="${(c.y - 8).toFixed(1)}" text-anchor="middle" fill="#e9eef4" font-size="10">${esc(fmt(c.valor))}</text>
+    <text x="${c.x.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="#93a1b3" font-size="10">${esc(String(c.label).slice(0, 12))}</text>
+  `).join('');
+
+  return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
+    <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#34404f" stroke-width="1.5"></line>
+    <polyline fill="none" stroke="${color}" stroke-width="2.5" points="${polylinePts}"></polyline>
+    ${nodos}
+  </svg>`;
+}
+
+function graficoDispersionLineas(puntos, fmt = pesos) {
+  if (!puntos || !puntos.length) {
+    return '<p style="color:var(--tenue)">Sin datos para mostrar.</p>';
+  }
+  const w = 360, h = 180, padL = 16, padR = 16, padT = 24, padB = 38;
+  const maxV = Math.max(1, ...puntos.map(p => Number(p.valor) || 0));
+  const stepX = puntos.length > 1 ? (w - padL - padR) / (puntos.length - 1) : 0;
+
+  const coords = puntos.map((p, i) => {
+    const x = puntos.length === 1 ? w / 2 : padL + i * stepX;
+    const y = h - padB - ((Number(p.valor) || 0) / maxV) * (h - padT - padB);
+    return { x, y, color: PALETA[i % PALETA.length], ...p };
+  });
+
+  const lineaUnion = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const elementos = coords.map(c => `
+    <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="6" fill="${c.color}" stroke="#10151c" stroke-width="1.5"></circle>
+    <text x="${c.x.toFixed(1)}" y="${(c.y - 9).toFixed(1)}" text-anchor="middle" fill="#e9eef4" font-size="10">${esc(fmt(c.valor))}</text>
+    <text x="${c.x.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="#93a1b3" font-size="9.5">${esc(String(c.label).slice(0, 15))}</text>
+  `).join('');
+
+  return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
+    <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#34404f" stroke-width="1.5"></line>
+    <polyline fill="none" stroke="#93a1b3" stroke-width="1.8" stroke-dasharray="4,3" points="${lineaUnion}"></polyline>
+    ${elementos}
+  </svg>`;
+}
+
+function exportarPdfReporte({ titulo, subtitulo, filas }) {
+  const cols = ['fecha', 'cliente', 'pedido', 'cantidad', 'producto', 'metodo_pago', 'metodo_entrega', 'celular', 'domicilio'];
+  const filasHtml = filas.map(r => `<tr>${cols.map(c => `<td>${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('');
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>${esc(titulo)}</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;color:#111;margin:20px}
+  h1{font-size:18px;margin:0 0 4px}
+  p{font-size:12px;color:#555;margin:0 0 14px}
+  table{width:100%;border-collapse:collapse;font-size:11px}
+  th,td{border:1px solid #ccc;padding:5px 6px;text-align:left;vertical-align:top}
+  th{background:#f2f4f7;font-weight:700}
+  @media print{@page{size:landscape;margin:10mm}}
+</style>
+</head>
+<body>
+  <h1>${esc(titulo)}</h1>
+  <p>${esc(subtitulo)}</p>
+  <table>
+    <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+    <tbody>${filasHtml || `<tr><td colspan="${cols.length}">Sin registros para exportar.</td></tr>`}</tbody>
+  </table>
+  <script>window.onload=function(){window.print();};<\/script>
+</body>
+</html>`;
+
+  const win = window.open('', '_blank');
+  if (win) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+  }
+}
+
 function tablero(root) {
   const hoy = new Date(), iso = d => d.toISOString().slice(0, 10);
   const salir = () => { sessionStorage.removeItem('admin_t'); login(root); };
@@ -104,41 +237,53 @@ function tablero(root) {
   $('#t7').onclick = () => stock();
   $('#t8').onclick = () => hora();
 
-  const barras = (L, fmt) => {
-    const mx = Math.max(1, ...L.map(x => x.m));
-    return L.map(x => `<div class="row"><span>${esc(x.n)}</span><i style="width:${Math.max(2, x.m / mx * 100)}%"></i><b>${fmt(x.m)}</b></div>`).join('') || '<p style="color:var(--tenue)">Sin datos en este período.</p>';
-  };
-
-  const minsEntre = (a, b) => {
-    if (!a || !b) return null;
-    const t1 = new Date(String(a).replace(' ', 'T')).getTime();
-    const t2 = new Date(String(b).replace(' ', 'T')).getTime();
-    if (isNaN(t1) || isNaN(t2) || t2 < t1) return null;
-    return (t2 - t1) / 60000;
-  };
-
-  const prom = arr => {
-    const validos = arr.filter(v => v !== null && Number.isFinite(v));
-    if (!validos.length) return 0;
-    return Math.round((validos.reduce((s, v) => s + v, 0) / validos.length) * 10) / 10;
-  };
-
-  async function reportes(f = { desde: iso(new Date(hoy.getFullYear(), hoy.getMonth(), 1)), hasta: iso(hoy), tipo: '', categorias: [] }, listaCategorias = []) {
+  async function reportes(f = { jornadaId: '', desde: '', hasta: '', tipo: '', categorias: [] }, listaCategorias = []) {
     vista.innerHTML = '<p>Calculando…</p>';
     try {
-      const [tandasSnap, enviosSnap, rendSnap, gastosSnap, repSnap, prodSnap] = await Promise.all([
+      const [tandasSnap, enviosSnap, gastosSnap, jornadasSnap, sesionesSnap, prodSnap] = await Promise.all([
         getDocs(collection(db, 'tandas')),
         getDocs(collection(db, 'envios')),
-        getDocs(collection(db, 'rendiciones')),
         getDocs(collection(db, 'gastos')),
-        getDocs(collection(db, 'repartidores_jornada')),
+        getDocs(collection(db, 'jornadas')),
+        getDocs(collection(db, 'sesiones')),
         getDocs(collection(db, 'productos'))
       ]);
+
+      const cajeroPorJornada = new Map();
+      sesionesSnap.docs.forEach(d => {
+        const s = d.data();
+        const rol = _U(s.rol);
+        if (s.id_jornada && (rol.includes('CAJ') || !rol)) {
+          const nom = String(s.nombre || s.cajero || '').trim();
+          if (nom && !cajeroPorJornada.has(s.id_jornada)) {
+            cajeroPorJornada.set(s.id_jornada, nom);
+          }
+        }
+      });
+
+      const jornadasLista = jornadasSnap.docs
+        .map(d => {
+          const x = d.data();
+          const cajero = String(x.cajero || x.cajero_nombre || x.usuario || cajeroPorJornada.get(d.id) || 'Sin cajero').trim();
+          const fechaJ = String(x.fecha || x.fecha_apertura || x.hora_apertura || '').slice(0, 10);
+          return { id: d.id, cajero, fechaJ, estado: x.estado || '' };
+        })
+        .sort((a, b) => b.id.localeCompare(a.id));
+
+      const jornadaSel = f.jornadaId || (jornadasLista[0]?.id || '');
 
       const catsAll = new Set(listaCategorias);
       prodSnap.docs.forEach(d => {
         const cat = d.data().categoria || d.data().cat;
         if (cat) catsAll.add(_U(cat));
+      });
+
+      const enviosPorTanda = new Map();
+      const enviosPorCuenta = new Map();
+      enviosSnap.docs.forEach(d => {
+        const e = { id: d.id, ...d.data() };
+        if (e.id_tanda) enviosPorTanda.set(e.id_tanda, e);
+        if (e.id_cuenta) enviosPorCuenta.set(e.id_cuenta, e);
       });
 
       const tandasTodas = tandasSnap.docs
@@ -148,6 +293,8 @@ function tablero(root) {
       const tandasCobradas = tandasTodas.filter(t => t.cobrada === true || t.estado === 'ENTREGADO');
 
       const filtradas = tandasCobradas.filter(t => {
+        if (jornadaSel && t.id_jornada && t.id_jornada !== jornadaSel) return false;
+        if (jornadaSel && !t.id_jornada) return false;
         const fechaDia = String(t.hora_envio || t.envio || t.fecha || '').slice(0, 10);
         if (f.desde && fechaDia && fechaDia < f.desde) return false;
         if (f.hasta && fechaDia && fechaDia > f.hasta) return false;
@@ -160,43 +307,80 @@ function tablero(root) {
       });
 
       let ventas = 0, efectivo = 0, transferencia = 0, sinCargo = 0, sinCargoMonto = 0, socioCorresponde = 0;
-      const porDia = new Map(), porTipo = new Map(), porCat = new Map();
-      const idsFiltrados = new Set(filtradas.map(t => t.id));
+      const porCat = new Map();
+      const porProd = new Map();
+      const porJornada = new Map();
+      const porPagoEntrega = new Map();
+      const porDelivery = new Map();
+      const filasPdf = [];
 
       filtradas.forEach(t => {
         const tot = Number(t.total || 0);
         ventas += tot;
 
+        const metodoPago = _U(t.metodoPago || t.metodo_pago || 'EFECTIVO');
+        const metodoEntrega = _U(t.tipo || 'SALON');
         const ef = t.efectivo_monto !== undefined
           ? Number(t.efectivo_monto || 0)
-          : (t.metodoPago === 'EFECTIVO' ? tot : (t.metodoPago === 'MIXTO' ? tot / 2 : 0));
+          : (metodoPago === 'EFECTIVO' ? tot : (metodoPago === 'MIXTO' ? tot / 2 : 0));
         const tr = t.transferencia_monto !== undefined
           ? Number(t.transferencia_monto || 0)
-          : (t.metodoPago === 'TRANSFERENCIA' ? tot : (t.metodoPago === 'MIXTO' ? tot / 2 : 0));
+          : (metodoPago === 'TRANSFERENCIA' ? tot : (metodoPago === 'MIXTO' ? tot / 2 : 0));
         efectivo += ef;
         transferencia += tr;
 
-        if (t.tipo === 'DELIVERY' && (t.envio_sin_cargo === 'SI' || t.envioBonificado)) {
+        if (metodoEntrega === 'DELIVERY' && (t.envio_sin_cargo === 'SI' || t.envioBonificado)) {
           sinCargo++;
           sinCargoMonto += Number(t.monto_envio_sin_cargo ?? t.costo_envio_repartidor ?? t.envioBase ?? 0);
         }
 
-        const diaKey = String(t.hora_envio || t.envio || t.fecha || '').slice(0, 10) || iso(hoy);
-        porDia.set(diaKey, (porDia.get(diaKey) || 0) + tot);
+        const jKey = t.id_jornada || jornadaSel || 'SIN_JORNADA';
+        porJornada.set(jKey, (porJornada.get(jKey) || 0) + tot);
 
-        const tipoKey = t.tipo || 'SALON';
-        porTipo.set(tipoKey, (porTipo.get(tipoKey) || 0) + tot);
+        const peKey = `${metodoPago || 'N/D'} · ${NOMBRE[metodoEntrega] || metodoEntrega}`;
+        porPagoEntrega.set(peKey, (porPagoEntrega.get(peKey) || 0) + tot);
+
+        const envioDoc = enviosPorTanda.get(t.id) || (t.cuenta ? enviosPorCuenta.get(t.cuenta) : null);
+        if (metodoEntrega === 'DELIVERY') {
+          const repNombre = String(envioDoc?.repartidor || t.repartidor || 'Sin asignar').trim();
+          const montoRep = Number(envioDoc?.costo_envio_repartidor ?? envioDoc?.envioBase ?? t.costo_envio_repartidor ?? t.envioBase ?? tot);
+          porDelivery.set(repNombre, (porDelivery.get(repNombre) || 0) + montoRep);
+        }
 
         const socioTanda = t.parte_socio_total !== undefined
           ? Number(t.parte_socio_total || 0)
-          : (t.items || []).reduce((s, i) => s + Number(i.parte_socio || 0) * Number(i.c || 1), 0);
+          : (t.items || []).reduce((s, i) => s + Number(i.parte_socio || 0) * Number(i.c || i.cantidad || 1), 0);
         socioCorresponde += socioTanda;
 
-        (t.items || []).forEach(i => {
-          const sub = Number(i.p || 0) * Number(i.c || 1);
+        const fechaTxt = String(t.hora_envio || t.envio || t.fecha || '');
+        const clienteTxt = String(t.cliente || (t.mesa ? `Mesa ${t.mesa}` : 'Cliente')).trim();
+        const pedidoTxt = String(t.cuenta || t.id || '').trim();
+        const celularTxt = String(envioDoc?.telefono_contacto || t.telefono || t.tel || '').trim();
+        const domicilioTxt = String(envioDoc?.direccion_texto || t.direccion || t.dir || '').trim();
+
+        const itemsArr = Array.isArray(t.items) && t.items.length ? t.items : [{ n: 'Pedido', c: 1, p: tot }];
+        itemsArr.forEach(i => {
+          const cant = Number(i.c ?? i.cantidad ?? 1);
+          const precioUnit = Number(i.p ?? i.precio ?? 0);
+          const sub = i.subtotal !== undefined ? Number(i.subtotal) : (precioUnit * cant);
           const catKey = _U(i.cat || i.categoria || 'GENERAL');
+          const prodKey = String(i.n || i.nombre || 'Producto').trim();
+
           catsAll.add(catKey);
           porCat.set(catKey, (porCat.get(catKey) || 0) + sub);
+          porProd.set(prodKey, (porProd.get(prodKey) || 0) + sub);
+
+          filasPdf.push({
+            fecha: fechaTxt,
+            cliente: clienteTxt,
+            pedido: pedidoTxt,
+            cantidad: cant,
+            producto: prodKey,
+            metodo_pago: metodoPago,
+            metodo_entrega: NOMBRE[metodoEntrega] || metodoEntrega,
+            celular: celularTxt,
+            domicilio: domicilioTxt
+          });
         });
       });
 
@@ -204,7 +388,8 @@ function tablero(root) {
       const socioPagado = gastosDocs
         .filter(g => {
           const gd = String(g.fecha_hora || g.fecha || '').slice(0, 10);
-          return g.tipo === 'PAGO_SOCIO' && (!f.desde || !gd || gd >= f.desde) && (!f.hasta || !gd || gd <= f.hasta);
+          const matchJ = !jornadaSel || !g.id_jornada || g.id_jornada === jornadaSel;
+          return g.tipo === 'PAGO_SOCIO' && matchJ && (!f.desde || !gd || gd >= f.desde) && (!f.hasta || !gd || gd <= f.hasta);
         })
         .reduce((s, g) => s + Number(g.monto || 0), 0);
 
@@ -226,71 +411,81 @@ function tablero(root) {
         }
       };
 
-      const dias = [...porDia.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([fKey, m]) => ({ f: fKey, m }));
-      const tipos = [...porTipo.entries()].map(([n, m]) => ({ n, m }));
-      const categorias = [...porCat.entries()].map(([n, monto]) => ({ n, monto })).sort((a, b) => b.monto - a.monto);
+      const tortaCategorias = [...porCat.entries()]
+        .map(([label, valor]) => ({ label, valor }))
+        .sort((a, b) => b.valor - a.valor);
 
-      const tandasEnRango = tandasTodas.filter(t => {
-        const fd = String(t.hora_envio || t.envio || t.fecha || '').slice(0, 10);
-        return idsFiltrados.has(t.id) || ((!f.desde || !fd || fd >= f.desde) && (!f.hasta || !fd || fd <= f.hasta));
-      });
-      const enviosDocs = enviosSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-      const tiempos = {
-        espera: prom(tandasEnRango.map(t => minsEntre(t.hora_envio || t.envio, t.inicio || t.hora_inicio_prep))),
-        prep: prom(tandasEnRango.map(t => minsEntre(t.inicio || t.hora_inicio_prep, t.fin || t.hora_fin_prep))),
-        reparto: prom(enviosDocs.filter(e => e.estado_reparto === 'ENTREGADO').map(e => minsEntre(e.hora_tomado, e.hora_entregado)))
-      };
+      const lineasProductos = [...porProd.entries()]
+        .map(([label, valor]) => ({ label, valor }))
+        .sort((a, b) => b.valor - a.valor)
+        .slice(0, 8);
 
-      const rendDocs = rendSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-      const repMap = new Map();
-      repSnap.docs.forEach(d => {
-        const x = d.data();
-        const rDia = String(x.hora_activacion || x.fecha || '').slice(0, 10);
-        if (f.desde && rDia && rDia < f.desde) return;
-        if (f.hasta && rDia && rDia > f.hasta) return;
-        const nom = x.repartidor || x.nombre || d.id;
-        const prev = repMap.get(nom) || { n: nom, envios: 0, sc: 0, basico: 0, total: 0, dif: 0 };
-        prev.envios += Number(x.envios_entregados ?? x.entregados ?? 0);
-        prev.sc += Number(x.envio_sin_cargo_cant ?? 0);
-        prev.basico += Number(x.basico_dia ?? x.basico ?? 0);
-        prev.total += Number(x.total_a_pagar ?? prev.basico);
-        repMap.set(nom, prev);
-      });
-      rendDocs.forEach(r => {
-        const rd = String(r.hora_rendicion || r.fecha || '').slice(0, 10);
-        if (f.desde && rd && rd < f.desde) return;
-        if (f.hasta && rd && rd > f.hasta) return;
-        const entry = repMap.get(r.repartidor);
-        if (entry) entry.dif += Number(r.diferencia ?? 0);
-      });
-      const repartidoresLista = [...repMap.values()];
+      const tortaJornadas = [...porJornada.entries()]
+        .map(([jid, valor]) => {
+          const jInfo = jornadasLista.find(j => j.id === jid);
+          return { label: jInfo ? `${jid} (${jInfo.cajero})` : jid, valor };
+        });
 
+      const puntosPagoEntrega = [...porPagoEntrega.entries()]
+        .map(([label, valor]) => ({ label, valor }))
+        .sort((a, b) => b.valor - a.valor);
+
+      const tortaDelivery = [...porDelivery.entries()]
+        .map(([label, valor]) => ({ label, valor }))
+        .sort((a, b) => b.valor - a.valor);
+
+      const jornadaActInfo = jornadasLista.find(j => j.id === jornadaSel);
+      const cajeroActualTxt = jornadaActInfo ? jornadaActInfo.cajero : (cajeroPorJornada.get(jornadaSel) || 'No registrado');
       const catOpciones = [...catsAll].sort();
-      const mx = Math.max(1, ...dias.map(d => d.m));
 
-      vista.innerHTML = `<div class="bar"><div><label>Desde</label><input type="date" id="d" value="${f.desde}"></div><div><label>Hasta</label><input type="date" id="h" value="${f.hasta}"></div>
+      vista.innerHTML = `<div class="bar">
+        <div><label>Jornada (id_jornada)</label><select id="jSel">${jornadasLista.map(j => `<option value="${esc(j.id)}" ${j.id === jornadaSel ? 'selected' : ''}>${esc(j.id)} — ${esc(j.cajero)}${j.fechaJ ? ` (${esc(j.fechaJ)})` : ''}</option>`).join('') || `<option value="">Sin jornadas</option>`}</select></div>
+        <div><label>Cajero de turno</label><input type="text" value="${esc(cajeroActualTxt)}" readonly style="min-width:11rem;opacity:.85"></div>
+        <div><label>Desde (opcional)</label><input type="date" id="d" value="${f.desde || ''}"></div>
+        <div><label>Hasta (opcional)</label><input type="date" id="h" value="${f.hasta || ''}"></div>
         <div><label>Tipo de entrega</label><select id="t"><option value="">Todos</option>${Object.keys(NOMBRE).map(k => `<option value="${k}" ${f.tipo === k ? 'selected' : ''}>${NOMBRE[k]}</option>`).join('')}</select></div>
-        <div><label>Categorías (Múltiples)</label><select id="cat" multiple style="height:2.4rem;min-width:10rem">${catOpciones.map(x => `<option value="${esc(x)}" ${(f.categorias || []).includes(x) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
-        <button id="go">Actualizar</button><button class="sec np" id="pdf">Descargar PDF</button><button class="sec np" id="mail">Enviar por correo</button><span id="msg" class="np"></span></div>
-        <div class="kpis"><div class="kpi"><span>Ventas</span><b>${pesos(T.ventas)}</b></div><div class="kpi"><span>Pedidos</span><b>${T.pedidos}</b></div><div class="kpi"><span>Ticket promedio</span><b>${pesos(T.ticket)}</b></div>
-        <div class="kpi"><span>Efectivo / transferencia</span><b>${pesos(T.efectivo)} / ${pesos(T.transferencia)}</b></div><div class="kpi"><span>Envíos sin cargo</span><b>${T.sinCargo}</b><span>${pesos(T.sinCargoMonto)} desde la caja</span></div>
-        <div class="kpi"><span>Corresponde al socio</span><b>${pesos(T.socio.corresponde)}</b><span>Pagado ${pesos(T.socio.pagado)}, saldo ${pesos(T.socio.saldo)}</span></div><div class="kpi"><span>Nuestra parte</span><b>${pesos(T.socio.propia)}</b></div></div>
-        <div class="gr"><div class="box"><h2>Ventas por día</h2><div class="dias">${dias.map(d => `<div title="${d.f}: ${pesos(d.m)}"><i style="height:${Math.max(2, d.m / mx * 100)}%"></i>${d.f.slice(8)}/${d.f.slice(5, 7)}</div>`).join('') || '<p style="color:var(--tenue)">Sin datos.</p>'}</div></div>
-        <div class="box"><h2>Ventas por tipo de entrega</h2>${barras(tipos.map(x => ({ n: NOMBRE[x.n] || x.n, m: x.m })), pesos)}</div>
-        <div class="box"><h2>Ventas por Categoría</h2>${barras(categorias.map(x => ({ n: x.n, m: x.monto })), pesos)}</div>
-        <div class="box"><h2>Tiempos promedio</h2><div class="row"><span>Espera en cocina</span><i style="width:${Math.min(100, tiempos.espera * 3)}%"></i><b>${tiempos.espera} min</b></div><div class="row"><span>Preparación</span><i style="width:${Math.min(100, tiempos.prep * 3)}%"></i><b>${tiempos.prep} min</b></div><div class="row"><span>Reparto</span><i style="width:${Math.min(100, tiempos.reparto * 3)}%"></i><b>${tiempos.reparto} min</b></div></div></div>
-        <div class="box" style="margin-top:.8rem;overflow-x:auto"><h2>Repartidores (en el período, sin filtrar por tipo ni categoría)</h2><table><tr><th>Nombre</th><th>Envíos</th><th>Sin cargo</th><th>Básico</th><th>Total pagado</th><th>Dif. rendiciones</th></tr>
-        ${repartidoresLista.map(x => `<tr><td>${esc(x.n)}</td><td>${x.envios}</td><td>${x.sc}</td><td>${pesos(x.basico)}</td><td>${pesos(x.total)}</td><td>${pesos(x.dif)}</td></tr>`).join('') || '<tr><td colspan="6">Sin datos.</td></tr>'}</table></div>`;
+        <div><label>Categorías</label><select id="cat" multiple style="height:2.4rem;min-width:9rem">${catOpciones.map(x => `<option value="${esc(x)}" ${(f.categorias || []).includes(x) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+        <button id="go">Actualizar</button>
+        <button class="sec np" id="pdf">Exportar PDF</button>
+        <span id="msg" class="np"></span>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><span>Ventas</span><b>${pesos(T.ventas)}</b></div>
+        <div class="kpi"><span>Pedidos</span><b>${T.pedidos}</b></div>
+        <div class="kpi"><span>Ticket promedio</span><b>${pesos(T.ticket)}</b></div>
+        <div class="kpi"><span>Efectivo / transferencia</span><b>${pesos(T.efectivo)} / ${pesos(T.transferencia)}</b></div>
+        <div class="kpi"><span>Envíos sin cargo</span><b>${T.sinCargo}</b><span>${pesos(T.sinCargoMonto)} desde la caja</span></div>
+        <div class="kpi"><span>Corresponde al socio</span><b>${pesos(T.socio.corresponde)}</b><span>Pagado ${pesos(T.socio.pagado)}, saldo ${pesos(T.socio.saldo)}</span></div>
+        <div class="kpi"><span>Nuestra parte</span><b>${pesos(T.socio.propia)}</b></div>
+      </div>
+      <div class="gr">
+        <div class="box"><h2>1. Torta por categoría</h2>${graficoTorta(tortaCategorias, pesos)}</div>
+        <div class="box"><h2>2. Líneas por productos</h2>${graficoLineas(lineasProductos, pesos, '#4da3e0')}</div>
+        <div class="box"><h2>3. Torta por jornada</h2>${graficoTorta(tortaJornadas, pesos)}</div>
+        <div class="box"><h2>4. Método de pago y entrega (puntos y líneas)</h2>${graficoDispersionLineas(puntosPagoEntrega, pesos)}</div>
+        <div class="box"><h2>5. Torta por delivery</h2>${graficoTorta(tortaDelivery, pesos)}</div>
+      </div>`;
 
-      const filtros = () => {
+      const leerFiltros = () => {
         const selectCat = $('#cat');
         const catsSel = Array.from(selectCat.selectedOptions).map(opt => opt.value);
-        return { desde: $('#d').value, hasta: $('#h').value, tipo: $('#t').value, categorias: catsSel };
+        return {
+          jornadaId: $('#jSel').value,
+          desde: $('#d').value,
+          hasta: $('#h').value,
+          tipo: $('#t').value,
+          categorias: catsSel
+        };
       };
-      $('#go').onclick = () => reportes(filtros(), catOpciones);
-      $('#pdf').onclick = () => window.print();
-      $('#mail').onclick = async () => {
-        $('#msg').textContent = 'Usá "Descargar PDF" para imprimir/guardar el reporte desde el navegador.';
+
+      $('#jSel').onchange = () => reportes(leerFiltros(), catOpciones);
+      $('#go').onclick = () => reportes(leerFiltros(), catOpciones);
+      $('#pdf').onclick = () => {
+        exportarPdfReporte({
+          titulo: `Reporte de Ventas — Jornada ${jornadaSel || 'Todas'}`,
+          subtitulo: `Cajero: ${cajeroActualTxt} | Generado: ${fmtLocal()}`,
+          filas: filasPdf
+        });
       };
     } catch (e) {
       vista.innerHTML = `<p class="err">No se pudo leer Firestore (${esc(e.message || 'error')}).</p>`;
