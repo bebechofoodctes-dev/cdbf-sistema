@@ -1,4 +1,4 @@
-import { db } from '../firebase-init/firebase-init.js';
+import { db, auth, obtenerPermisos } from '../firebase-init/firebase-init.js';
 import {
   collection,
   query,
@@ -26,7 +26,7 @@ const PALETA = ['#4da3e0', '#56c48f', '#f0b13c', '#e56b6f', '#9b72cf', '#4ecdc4'
 const CSS = `
 .ad{--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--acento:#4da3e0;--ok:#56c48f;--aviso:#f0b13c;max-width:74rem;margin:0 auto;padding:1rem;color:var(--txt);font:16px/1.4 system-ui,sans-serif}
 .ad h1{margin:.2rem 0 1rem}.ad h2{font-size:1.05rem;color:var(--tenue);margin:0 0 .6rem}.ad button,.ad input,.ad select{font:inherit;border-radius:10px;border:2px solid #34404f;background:#10151c;color:var(--txt);padding:.6rem .8rem}
-.ad button{background:var(--acento);color:#06121d;font-weight:700;border:0;cursor:pointer}.ad button.sec{background:#2d3846;color:var(--txt)}.ad .pin{max-width:22rem;margin:12vh auto;text-align:center}.ad .pin input{width:100%;margin:.8rem 0;text-align:center;font-size:1.6rem;letter-spacing:.4rem}
+.ad button{background:var(--acento);color:#06121d;font-weight:700;border:0;cursor:pointer}.ad button.sec{background:#2d3846;color:var(--txt)}
 .ad .bar{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem;align-items:end}.ad .bar label{display:block;color:var(--tenue);font-size:.85rem}.ad .err{color:var(--aviso)}
 .ad .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.6rem;margin-bottom:1rem}.ad .kpi,.ad .box{background:var(--card);border-radius:12px;padding:.9rem}.ad .kpi b{display:block;font-size:1.5rem}.ad .kpi span{color:var(--tenue)}
 .ad .gr{display:grid;grid-template-columns:repeat(auto-fit,minmax(21rem,1fr));gap:.8rem}.ad .row{display:grid;grid-template-columns:9rem 1fr auto;gap:.5rem;align-items:center;margin:.3rem 0}.ad .row i{display:block;height:.9rem;border-radius:6px;background:var(--acento)}
@@ -35,13 +35,20 @@ const CSS = `
 .ad table{width:100%;border-collapse:collapse}.ad td,.ad th{padding:.4rem .35rem;text-align:right;border-bottom:1px solid #2a3340;font-size:.9rem}.ad td:first-child,.ad th:first-child{text-align:left}.ad .off{opacity:.5}
 @media print{body{background:#fff!important}#main-nav,.np{display:none!important}.ad{--card:#fff;--txt:#000;--tenue:#444;color:#000}.ad .kpi,.ad .box{border:1px solid #ccc}.ad .chart-svg{background:#fff}}`;
 
-export function mount(root) {
-  sessionStorage.getItem('admin_t') ? tablero(root) : login(root);
-}
-
-async function obtenerPinConfig() {
-  const snap = await getDoc(doc(db, 'config', 'seguridad'));
-  return snap.exists() ? String(snap.data().pin || '').trim() : '';
+export async function mount(root) {
+  sessionStorage.removeItem('admin_t');
+  root.textContent = 'Verificando permisos…';
+  try {
+    const permisos = await obtenerPermisos();
+    if (!permisos?.roles.includes('ADMIN')) throw new Error('Acceso no autorizado.');
+    const snap = await getDoc(doc(db, 'staff', permisos.staff_id));
+    const staff = snap.data();
+    if (!snap.exists() || staff.activo === false || staff.uid !== permisos.uid || auth.currentUser?.uid !== permisos.uid) throw new Error('Identidad no válida.');
+    if (!root.isConnected) return;
+    tablero(root, { uid: permisos.uid, nombre: String(staff.nombre || permisos.staff_id) });
+  } catch (e) {
+    root.textContent = 'No se pudo ingresar a Admin: ' + e.message;
+  }
 }
 
 function resolverNivel(puntos, reglas) {
@@ -52,42 +59,6 @@ function resolverNivel(puntos, reglas) {
     }
   }
   return '8 BITS';
-}
-
-function login(root, aviso = '') {
-  root.innerHTML = `<style>${CSS}</style><div class="ad"><div class="pin"><h1>Admin</h1><p style="color:var(--tenue)">Ingresá tu PIN</p>
-    <input id="pin" type="password" inputmode="text" autocomplete="off"><p class="err">${esc(aviso)}</p><button id="ok" style="width:100%">Entrar</button></div></div>`;
-
-  const pinInput = root.querySelector('#pin');
-  const btnOk = root.querySelector('#ok');
-
-  setTimeout(() => {
-    pinInput.focus();
-    pinInput.click();
-  }, 50);
-
-  const entrar = async () => {
-    try {
-      const pinGuardado = await obtenerPinConfig();
-      const ingresado = pinInput.value.trim();
-      if (!pinGuardado && ingresado === '1234') {
-        sessionStorage.setItem('admin_t', 'firebase_admin_ok');
-        return tablero(root);
-      }
-      if (pinGuardado && ingresado === pinGuardado) {
-        sessionStorage.setItem('admin_t', 'firebase_admin_ok');
-        return tablero(root);
-      }
-      login(root, !pinGuardado ? 'PIN inicial de prueba: 1234 (configurá uno en Seguridad).' : 'PIN incorrecto.');
-    } catch {
-      login(root, 'No se pudo conectar con Firestore.');
-    }
-  };
-
-  btnOk.onclick = entrar;
-  pinInput.onkeydown = e => {
-    if (e.key === 'Enter') entrar();
-  };
 }
 
 function graficoTorta(items, fmt = pesos) {
@@ -175,11 +146,11 @@ function exportarPdfReporte({ titulo, subtitulo, filas }) {
   }
 }
 
-function tablero(root) {
+function tablero(root, administrador) {
   const hoy = new Date(), iso = d => d.toISOString().slice(0, 10);
-  const salir = () => { sessionStorage.removeItem('admin_t'); login(root); };
+  const salir = () => { location.hash = '#/'; };
 
-  root.innerHTML = `<style>${CSS}</style><div class="ad"><div class="bar np"><h1 style="margin:0;flex:1">Admin</h1><button class="sec" id="t1">Reportes</button><button class="sec" id="t2">Catálogo</button><button class="sec" id="t3">Puntos extra</button><button class="sec" id="t4">Repartidores hoy</button><button class="sec" id="t5">Planillas</button><button class="sec" id="t6">Seguridad</button><button class="sec" id="t7">Stock</button><button class="sec" id="t8">Fecha y hora</button><button class="sec" id="out">Salir</button></div><div id="vista"></div></div>`;
+  root.innerHTML = `<style>${CSS}</style><div class="ad"><div class="bar np"><h1 style="margin:0;flex:1">Admin — ${esc(administrador.nombre)}</h1><button class="sec" id="t1">Reportes</button><button class="sec" id="t2">Catálogo</button><button class="sec" id="t3">Puntos extra</button><button class="sec" id="t4">Repartidores hoy</button><button class="sec" id="t5">Planillas</button><button class="sec" id="t6">Seguridad</button><button class="sec" id="t7">Stock</button><button class="sec" id="t8">Fecha y hora</button><button class="sec" id="out">Volver al inicio</button></div><div id="vista"></div></div>`;
   const $ = q => root.querySelector(q), vista = $('#vista');
 
   $('#out').onclick = salir;
@@ -537,7 +508,8 @@ function tablero(root) {
                 id_jornada: jornadaAbierta || '',
                 nombre_cliente: x.nombre || x.n,
                 tipo: _U(campo),
-                marcado_por: 'Admin'
+                marcado_por: administrador.nombre,
+                uid: administrador.uid
               });
             }
             pintarCliente();
@@ -604,21 +576,11 @@ function tablero(root) {
     };
   }
 
-  async function seguridad() {
-    const pinActual = await obtenerPinConfig();
-    const base = location.origin + location.pathname.replace(/[^/]*$/, '');
-    vista.innerHTML = `<div class="box"><h2>Clave del local y PIN de Admin</h2>
-      <p>${pinActual ? 'Hay un PIN configurado en Firestore.' : '<span class="err">Todavía no guardaste un PIN propio (se usa 1234 de prueba).</span>'}</p>
-      <div class="bar"><input id="k" style="min-width:18rem" placeholder="Nuevo PIN / clave (mínimo 4 caracteres)"><button class="sec" id="gen">Generar</button><button id="gk">Guardar clave</button></div>
-      <div id="enl"></div></div>`;
-    $('#gen').onclick = () => $('#k').value = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => 'abcdefghjkmnpqrstuvwxyz23456789'[b % 31]).join('');
-    $('#gk').onclick = async () => {
-      const clave = $('#k').value.trim();
-      if (clave.length < 4) { $('#enl').innerHTML = '<p class="err">Ingresá al menos 4 caracteres.</p>'; return; }
-      await setDoc(doc(db, 'config', 'seguridad'), { pin: clave, actualizadoEn: fmtLocal() }, { merge: true });
-      localStorage.setItem('cdbf_k', clave);
-      $('#enl').innerHTML = '<p style="color:var(--ok)">Clave guardada.</p>' + ['cocina', 'cajero', 'delivery', 'admin'].map(a => `<p><b>${a[0].toUpperCase() + a.slice(1)}</b><br><code style="word-break:break-all">${esc(base + a + '.html?k=' + clave)}</code></p>`).join('');
-    };
+  function seguridad() {
+    vista.innerHTML = `<div class="box"><h2>Seguridad de acceso</h2>
+      <p>Sesión de administrador: <b>${esc(administrador.nombre)}</b></p>
+      <p>El acceso se realiza con cuentas personales de Firebase Authentication y permisos por UID. El PIN anterior ya no se utiliza en este módulo.</p>
+      <p>La gestión de cuentas y permisos se realiza desde Firebase Console.</p></div>`;
   }
 
   async function hora(aviso = '') {
@@ -718,7 +680,8 @@ function tablero(root) {
             producto: x.n,
             stock: nuevo,
             minimo: min,
-            actualizado_por: 'Admin',
+            actualizado_por: administrador.nombre,
+                uid: administrador.uid,
             fecha_hora: ahora
           }, { merge: true });
 
@@ -729,7 +692,8 @@ function tablero(root) {
               tipo: ant === null ? 'CARGA' : 'AJUSTE',
               cantidad: nuevo - (ant || 0),
               stock_resultante: nuevo,
-              usuario: 'Admin'
+              usuario: administrador.nombre,
+                uid: administrador.uid
             });
           }
         }
