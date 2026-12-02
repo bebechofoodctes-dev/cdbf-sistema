@@ -1,17 +1,16 @@
-import { getAuth, onAuthStateChanged, signInWithEmailAndPassword } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
-import { db } from '../firebase-init/firebase-init.js';
+import { auth as authCocina, db, obtenerPermisos } from '../firebase-init/firebase-init.js';
 import {
   collection,
   query,
   where,
   getDocs,
+  getDocFromServer,
   onSnapshot,
   doc,
   addDoc,
   updateDoc
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
-const authCocina = getAuth(db.app);
 const WORKER_URL = 'https://bebecho-notificaciones.nestorhjara17.workers.dev/pedido-listo';
 async function avisarPedido(id, jornada) {
   try {
@@ -72,14 +71,30 @@ function limpiar() {
   unsubs.forEach(fn => { try { fn(); } catch {} }); unsubs = [];
 }
 
-export function mount(root) {
+async function identidadCocina() {
+  const p = await obtenerPermisos();
+  if (!p || !p.roles.some(r => r === 'ADMIN' || r === 'COCINA')) throw new Error('Acceso no autorizado.');
+  const snap = await getDocFromServer(doc(db, 'staff', p.staff_id));
+  const d = snap.data();
+  if (!d || d.activo !== true || d.uid !== p.uid || !String(d.nombre || '').trim() || authCocina.currentUser?.uid !== p.uid) throw new Error('Identidad del empleado no válida.');
+  return { uid: p.uid, staff_id: p.staff_id, nombre: String(d.nombre).trim() };
+}
+
+export async function mount(root) {
   limpiar();
-  const ses = JSON.parse(sessionStorage.getItem('cocina') || 'null');
-  const cancelar = onAuthStateChanged(authCocina, usuario => {
-    cancelar();
-    if (ses && usuario && !usuario.isAnonymous && ses.uid === usuario.uid) tablero(root, ses);
-    else login(root);
-  });
+  try {
+    const identidad = await identidadCocina();
+    let ses = null;
+    try { ses = JSON.parse(sessionStorage.getItem('cocina') || 'null'); } catch {}
+    const jornada = await buscarJornadaActiva();
+    if (!root.isConnected || authCocina.currentUser?.uid !== identidad.uid) return;
+    if (jornada && ses?.uid === identidad.uid && ses.j === jornada.id && ses.staff_id === identidad.staff_id) {
+      tablero(root, { ...ses, nombres: [identidad.nombre] });
+    } else {
+      sessionStorage.removeItem('cocina');
+      await login(root);
+    }
+  } catch (e) { if (root.isConnected) root.textContent = e.message || 'No se pudo verificar el acceso.'; }
 }
 
 async function buscarJornadaActiva() {
@@ -108,53 +123,42 @@ async function leerAlertasConfig() {
   }
 }
 
-function login(root) {
+async function login(root) {
   limpiar();
-  root.innerHTML = `<style>${CSS}</style><div class="k"><div class="kl"><h1>¿Quiénes cocinan hoy?</h1>
-    <input id="correo" type="email" autocomplete="username" placeholder="Correo de cocina"><input id="clave" type="password" autocomplete="current-password" placeholder="Contraseña"><div id="nom"></div><button class="sec" id="mas">Agregar otra persona</button><p class="err"></p><button id="ok">Entrar a cocina</button></div></div>`;
-  const nom = root.querySelector('#nom'), err = root.querySelector('.err');
-  const add = () => nom.insertAdjacentHTML('beforeend', '<input placeholder="Nombre y apellido">');
-  add(); root.querySelector('#mas').onclick = add;
-  root.querySelector('#ok').onclick = async () => {
-    const nombres = [...nom.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
-    if (!nombres.length) { err.textContent = 'Escribí al menos un nombre y apellido.'; return; }
-    const correo = root.querySelector('#correo').value.trim();
-    const clave = root.querySelector('#clave').value;
-    if (!correo || !clave) { err.textContent = 'Ingresá el correo y contraseña de cocina.'; return; }
-    beep(); // el clic habilita el sonido del navegador
+  let identidad;
+  try { identidad = await identidadCocina(); }
+  catch (e) { if (root.isConnected) root.textContent = e.message; return; }
+  if (!root.isConnected || authCocina.currentUser?.uid !== identidad.uid) return;
+  root.innerHTML = `<style>${CSS}</style><div class="k"><div class="kl"><h1>Entrar a cocina</h1><p>Hola ${esc(identidad.nombre)}</p><p class="err"></p><button id="ok">Entrar a cocina</button></div></div>`;
+  const err = root.querySelector('.err'), boton = root.querySelector('#ok');
+  boton.onclick = async () => {
+    boton.disabled = true;
+    beep();
     err.textContent = '';
     try {
-      const credencial = await signInWithEmailAndPassword(authCocina, correo, clave);
-      root.querySelector('#clave').value = '';
+      const actual = await identidadCocina();
+      if (actual.uid !== identidad.uid || !root.isConnected) return;
       const jornada = await buscarJornadaActiva();
-      if (!jornada) {
-        err.textContent = 'El cajero todavía no inició las ventas.';
-        return;
-      }
+      if (!jornada) { err.textContent = 'El cajero todavía no inició las ventas.'; return; }
       const alertas = await leerAlertasConfig();
-      const ahora = fmtLocal();
-
-      await Promise.all(nombres.map((nombre, idx) => addDoc(collection(db, 'sesiones'), {
-        id_sesion: `S-${Date.now()}-${idx}`,
+      if (!root.isConnected || authCocina.currentUser?.uid !== actual.uid) return;
+      await addDoc(collection(db, 'sesiones'), {
+        id_sesion: `S-${Date.now()}-${actual.uid}`,
         id_jornada: jornada.id,
-        nombre,
+        nombre: actual.nombre,
+        uid: actual.uid,
+        staff_id: actual.staff_id,
         rol: 'COCINA',
-        hora_ingreso: ahora,
+        hora_ingreso: fmtLocal(),
         hora_egreso: ''
-      })));
-
-      const s = {
-        nombres,
-        uid: credencial.user.uid,
-        j: jornada.id,
-        amarillo: jornada.amarillo ?? alertas.amarillo,
-        rojo: jornada.rojo ?? alertas.rojo
-      };
+      });
+      if (!root.isConnected || authCocina.currentUser?.uid !== actual.uid) return;
+      const s = { nombres: [actual.nombre], uid: actual.uid, staff_id: actual.staff_id, j: jornada.id,
+        amarillo: jornada.amarillo ?? alertas.amarillo, rojo: jornada.rojo ?? alertas.rojo };
       sessionStorage.setItem('cocina', JSON.stringify(s));
       tablero(root, s);
-    } catch {
-      err.textContent = 'No se pudo conectar. Probá de nuevo.';
-    }
+    } catch (e) { err.textContent = e.message || 'No se pudo conectar. Probá de nuevo.'; }
+    finally { boton.disabled = false; }
   };
 }
 
@@ -225,6 +229,7 @@ function tablero(root, ses) {
   }
 
   async function cambiar(id, a, volver) {
+    if (!root.isConnected || authCocina.currentUser?.uid !== ses.uid) return;
     const actual = data.tandas.find(x => x.id === id);
     const ahora = fmtLocal();
     const cocinerosTxt = n.join(', ');
@@ -256,9 +261,11 @@ function tablero(root, ses) {
     });
 
     const kt = root.querySelector('#kt');
+    if (!kt || !root.isConnected) return;
     kt.innerHTML = '<button class="sec" id="und">Deshacer</button>';
     const quitar = setTimeout(() => { if (kt) kt.innerHTML = ''; }, 6000);
     kt.querySelector('#und').onclick = async () => {
+      if (!root.isConnected || authCocina.currentUser?.uid !== ses.uid) return;
       clearTimeout(quitar); kt.innerHTML = '';
       const ts = fmtLocal();
       const revert = { estado: volver, estado_cocina: volver, cocinero: cocinerosTxt, actualizadoEn: ts };
@@ -287,6 +294,7 @@ function tablero(root, ses) {
 
   // Escucha si la jornada sigue ABIERTA
   unsubs.push(onSnapshot(doc(db, 'jornadas', ses.j), snap => {
+    if (!root.isConnected || authCocina.currentUser?.uid !== ses.uid) { limpiar(); return; }
     if (!snap.exists() || snap.data()?.estado !== 'ABIERTA') {
       sessionStorage.removeItem('cocina');
       login(root);
@@ -319,5 +327,8 @@ function tablero(root, ses) {
     pintar();
   }));
 
-  timers.push(setInterval(tic, 1000));
+  timers.push(setInterval(() => {
+    if (!root.isConnected || authCocina.currentUser?.uid !== ses.uid) { limpiar(); return; }
+    tic();
+  }, 1000));
 }
