@@ -1,9 +1,10 @@
-import { db, authReady } from '../firebase-init/firebase-init.js';
+import { db, authReady, auth, obtenerPermisos } from '../firebase-init/firebase-init.js';
 import {
   collection,
   query,
   where,
   getDocs,
+  getDocFromServer,
   onSnapshot,
   doc,
   setDoc,
@@ -69,10 +70,31 @@ const wa = tel => { const d = telDigitos(tel); return d.startsWith('54') ? d : '
 const primero = s => { const w = String(s || '').trim().split(/\s+/)[0].toLowerCase(); return w.charAt(0).toUpperCase() + w.slice(1); };
 const repJornadaId = (jornadaId, nombre) => `${jornadaId}_${slugId(nombre)}`;
 
-export function mount(root) {
+async function identidadDelivery() {
+  const p = await obtenerPermisos();
+  if (!p || !p.roles.some(r => ['ADMIN', 'DELIVERY'].includes(r))) throw new Error('Acceso no autorizado.');
+  const snap = await getDocFromServer(doc(db, 'staff', p.staff_id));
+  const d = snap.data();
+  if (!d || d.activo !== true || d.uid !== p.uid || !String(d.nombre || '').trim() || auth.currentUser?.uid !== p.uid) throw new Error('Identidad no válida.');
+  return { uid: p.uid, staff_id: p.staff_id, nombre: String(d.nombre).trim(), basico: p.roles.includes('DELIVERY') ? Number(d.basico ?? d['sueldo/basico'] ?? 0) : 0 };
+}
+const vigente = (root, identidad) => root.isConnected && auth.currentUser?.uid === identidad.uid;
+export async function mount(root) {
   limpiar();
-  const nombre = localStorage.getItem('cdbf_repartidor');
-  nombre && localStorage.getItem('cdbf_activo') === '1' ? principal(root, nombre) : inicio(root, nombre);
+  try {
+    const identidad = await identidadDelivery();
+    const jornada = await obtenerJornadaAbierta();
+    if (!vigente(root, identidad)) return;
+    if (jornada) {
+      const snap = await getDocFromServer(doc(db, 'repartidores_jornada', repJornadaId(jornada.id, identidad.nombre)));
+      if (!vigente(root, identidad)) return;
+      const d = snap.data();
+      if (d && !d.hora_desactivacion && d.estado !== 'INACTIVO' && (!d.uid || d.uid === identidad.uid)) {
+        return principal(root, identidad, jornada.id);
+      }
+    }
+    return inicio(root, identidad);
+  } catch (e) { if (root.isConnected) root.textContent = e.message || 'No se pudo ingresar.'; }
 }
 
 async function obtenerJornadaAbierta() {
@@ -83,46 +105,16 @@ async function obtenerJornadaAbierta() {
   return { id: d.id, ...d.data() };
 }
 
-async function inicio(root, guardado) {
+async function inicio(root, identidad) {
   limpiar();
-  root.innerHTML = `<style>${CSS}</style><div class="dv"><h1>Modo delivery</h1><p class="tenue">Cargando repartidores…</p></div>`;
+  if (!vigente(root, identidad)) return;
+  const nombre = identidad.nombre;
+  root.innerHTML = `<style>${CSS}</style><div class="dv"><h1>Modo delivery</h1><p>Hola ${esc(nombre)}</p><p class="err"></p><button id="on">Activar modo delivery</button></div>`;
   const box = root.querySelector('.dv');
-
-  let staff = [];
-  try {
-    await authReady;
-    const allSnap = await getDocs(collection(db, 'staff'));
-    staff = allSnap.docs
-      .map(d => ({ id: d.id, ...d.data() }))
-      .filter(x => {
-        if (x.activo === false) return false;
-        const rolesArr = Array.isArray(x.roles) ? x.roles.map(_U) : [];
-        const txt = `${_U(x.rol)} ${_U(x.puesto)} ${rolesArr.join(' ')}`;
-        return rolesArr.includes('DELIVERY') || txt.includes('DELIVERY');
-      })
-      .map(x => ({
-        id: x.id,
-        n: String(x.nombre || x.n || x.id).trim(),
-        basico: Number(x.basico ?? x['sueldo/basico'] ?? 0)
-      }));
-  } catch (e) {
-    box.innerHTML = '<h1>Modo delivery</h1><p class="err"></p>';
-    box.querySelector('.err').textContent = 'No se pudo conectar: ' + (e.message || 'error');
-    return;
-  }
-
-  if (!staff.length) {
-    box.innerHTML = '<h1>Modo delivery</h1><p class="err">No hay repartidores cargados en la colección staff.</p>';
-    return;
-  }
-
-  box.innerHTML = `<h1>Modo delivery</h1><label class="tenue">¿Quién sos?</label>
-<select id="sel">${staff.map(s => `<option value="${esc(s.n)}" ${s.n === guardado ? 'selected' : ''}>${esc(s.n)}</option>`).join('')}</select>
-<p class="err"></p><button id="on">Activar modo delivery</button>`;
-
   box.querySelector('#on').onclick = async () => {
-    const nombre = box.querySelector('#sel').value;
-    const elegido = staff.find(s => s.n === nombre);
+    if (!vigente(root, identidad)) return;
+    const boton = box.querySelector('#on');
+    boton.disabled = true;
     beep();
     try {
       const jornada = await obtenerJornadaAbierta();
@@ -132,18 +124,22 @@ async function inicio(root, guardado) {
       }
 
       const ahora = fmtLocal();
-      const basico = Number(elegido?.basico ?? 0);
+      const basico = identidad.basico;
+      if (!vigente(root, identidad)) return;
       const rjRef = doc(db, 'repartidores_jornada', repJornadaId(jornada.id, nombre));
 
       await runTransaction(db, async tx => {
         const snap = await tx.get(rjRef);
         if (snap.exists()) {
           const prev = snap.data();
+          if (prev.uid && prev.uid !== identidad.uid) throw new Error("Identidad de jornada incompatible.");
           const basicoActual = Number(prev.basico_dia ?? basico);
           const montoEnvios = Number(prev.monto_envios ?? 0);
           tx.update(rjRef, {
             id_jornada: jornada.id,
             repartidor: nombre,
+            uid: identidad.uid,
+            staff_id: identidad.staff_id,
             hora_desactivacion: '',
             estado: prev.pedido_en_camino ? 'EN_CAMINO' : 'LIBRE',
             basico_dia: basicoActual,
@@ -153,6 +149,8 @@ async function inicio(root, guardado) {
           tx.set(rjRef, {
             id_jornada: jornada.id,
             repartidor: nombre,
+            uid: identidad.uid,
+            staff_id: identidad.staff_id,
             hora_activacion: ahora,
             hora_desactivacion: '',
             estado: 'LIBRE',
@@ -172,6 +170,8 @@ async function inicio(root, guardado) {
       await addDoc(collection(db, 'sesiones'), {
         id_sesion: `S-${Date.now()}`,
         rol: 'DELIVERY',
+        uid: identidad.uid,
+        staff_id: identidad.staff_id,
         nombre,
         dispositivo: nombre,
         id_jornada: jornada.id,
@@ -179,32 +179,19 @@ async function inicio(root, guardado) {
         hora_egreso: ''
       });
 
-      localStorage.setItem('cdbf_repartidor', nombre);
-      localStorage.setItem('cdbf_activo', '1');
-      localStorage.setItem('cdbf_jornada', jornada.id);
+      if (!vigente(root, identidad)) return;
       try { await navigator.wakeLock?.request('screen'); } catch { /* opcional */ }
-      principal(root, nombre);
+      principal(root, identidad, jornada.id);
     } catch (e) {
       box.querySelector('.err').textContent = 'No se pudo activar: ' + (e.message || 'error');
-    }
+    } finally { boton.disabled = false; }
   };
 }
 
-async function principal(root, nombre) {
+async function principal(root, identidad, jornadaId) {
   limpiar();
-  await authReady;
-
-  let jornadaId = localStorage.getItem('cdbf_jornada') || '';
-  if (!jornadaId) {
-    const abierta = await obtenerJornadaAbierta();
-    if (!abierta) {
-      localStorage.removeItem('cdbf_activo');
-      inicio(root, nombre);
-      return;
-    }
-    jornadaId = abierta.id;
-    localStorage.setItem('cdbf_jornada', jornadaId);
-  }
+  if (!vigente(root, identidad)) return;
+  const nombre = identidad.nombre;
 
   root.innerHTML = `<style>${CSS}</style><div class="dv">
 <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -283,6 +270,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
   };
 
   function pintar() {
+    if (!vigente(root, identidad)) { limpiar(); return; }
     if (!$('#ped')) return;
     const L = [...D.pedidos].sort((a, b) => (b.estado === 'EN_CAMINO') - (a.estado === 'EN_CAMINO'));
     $('#ped').innerHTML = L.length ? L.map(tarjeta).join('') : '<p class="tenue">No hay pedidos con envío por ahora.</p>';
@@ -305,6 +293,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
   }
 
   const recomputarVista = () => {
+    if (!vigente(root, identidad)) { limpiar(); return; }
     if (!$('#ped')) return;
     const todosEnvios = enviosDocs.filter(e => {
       if (e.estado_reparto === 'CANCELADO') return false;
@@ -373,6 +362,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
   };
 
   async function tomarPedido(idEnvio) {
+    if (!vigente(root, identidad)) return;
     $('#er').textContent = '';
     try {
       const jActual = jornadaId || (await obtenerJornadaAbierta())?.id;
@@ -401,6 +391,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         tx.update(envRef, {
           estado_reparto: 'EN_CAMINO',
           repartidor: nombre,
+          repartidor_uid: identidad.uid,
           hora_tomado: ahora
         });
         tx.update(rjRef, {
@@ -417,6 +408,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         de_estado: 'PENDIENTE',
         a_estado: 'EN_CAMINO',
         usuario: nombre,
+        uid: identidad.uid,
         detalle: envData?.cliente || ''
       });
     } catch (e) {
@@ -430,6 +422,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
   }
 
   async function entregarPedido(idEnvio) {
+    if (!vigente(root, identidad)) return;
     $('#er').textContent = '';
     try {
       const jActual = jornadaId || (await obtenerJornadaAbierta())?.id;
@@ -442,7 +435,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         const [rjSnap, envSnap] = await Promise.all([tx.get(rjRef), tx.get(envRef)]);
         if (!envSnap.exists()) throw new Error('no_existe');
         const e = envSnap.data();
-        if (e.repartidor !== nombre || e.estado_reparto !== 'EN_CAMINO') throw new Error('estado_invalido');
+        if ((e.repartidor_uid && e.repartidor_uid !== identidad.uid) || e.repartidor !== nombre || e.estado_reparto !== 'EN_CAMINO') throw new Error('estado_invalido');
 
         const tanda = e.id_tanda ? tandasMap.get(e.id_tanda) : null;
         const tandaRef = e.id_tanda ? doc(db, 'tandas', e.id_tanda) : null;
@@ -536,6 +529,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           id_envio: idEnvio,
           id_cuenta: infoEntrega.e.id_cuenta || '',
           repartidor: nombre,
+          repartidor_uid: identidad.uid,
           cliente: infoEntrega.e.cliente || 'Cliente',
           monto_esperado: infoEntrega.efvoRendir,
           efectivo_a_rendir: infoEntrega.efvoRendir,
@@ -552,6 +546,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         de_estado: 'EN_CAMINO',
         a_estado: 'ENTREGADO',
         usuario: nombre,
+        uid: identidad.uid,
         detalle: infoEntrega?.e?.cliente || ''
       });
     } catch (e) {
@@ -570,8 +565,8 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
     if (!jId) return;
 
     jornadaUnsubs.push(onSnapshot(doc(db, 'repartidores_jornada', repJornadaId(jId, nombre)), snap => {
-      if (!snap.exists() || snap.data()?.hora_desactivacion) {
-        localStorage.removeItem('cdbf_activo');
+      if (!vigente(root, identidad)) { limpiar(); return; }
+      if (!snap.exists() || snap.data()?.hora_desactivacion || (snap.data()?.uid && snap.data().uid !== identidad.uid)) {
         limpiar();
         mount(root);
         return;
@@ -598,21 +593,24 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
     }));
   };
 
+  const observer = new MutationObserver(() => { if (!vigente(root, identidad)) limpiar(); });
+  observer.observe(document.getElementById("app-container") || document.body, { childList: true, subtree: true });
+  unsubs.push(() => observer.disconnect());
+  unsubs.push(auth.onAuthStateChanged(() => { if (!vigente(root, identidad)) limpiar(); }));
   suscribirJornada(jornadaId);
   unsubs.push(limpiarJornadaListeners);
 
   unsubs.push(onSnapshot(query(collection(db, 'jornadas'), where('estado', '==', 'ABIERTA')), snap => {
     if (snap.empty) {
-      localStorage.removeItem('cdbf_activo');
       limpiar();
       mount(root);
       return;
     }
     const nuevaJornadaId = snap.docs[0].id;
     if (nuevaJornadaId !== jornadaId) {
-      jornadaId = nuevaJornadaId;
-      localStorage.setItem('cdbf_jornada', jornadaId);
-      suscribirJornada(jornadaId);
+      limpiar();
+      mount(root);
+      return;
     }
     recomputarVista();
   }));
@@ -624,6 +622,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
     const cerrar = () => { $('#cf')?.remove(); off.hidden = false; };
     $('#no').onclick = cerrar;
     $('#si').onclick = async () => {
+      if (!vigente(root, identidad)) return;
       if (D.pedidos.some(p => p.estado === 'EN_CAMINO')) {
         cerrar();
         $('#er').textContent = 'Tenés un pedido en camino: entregalo antes de cerrar sesión.';
@@ -638,11 +637,10 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         }, { merge: true });
 
         const sesSnap = await getDocs(query(collection(db, 'sesiones'), where('id_jornada', '==', jActual), where('nombre', '==', nombre), where('rol', '==', 'DELIVERY')));
-        await Promise.all(sesSnap.docs.filter(d => !d.data().hora_egreso).map(d => updateDoc(doc(db, 'sesiones', d.id), { hora_egreso: ahora })));
+        await Promise.all(sesSnap.docs.filter(d => !d.data().hora_egreso && (!d.data().uid || d.data().uid === identidad.uid)).map(d => updateDoc(doc(db, 'sesiones', d.id), { hora_egreso: ahora })));
       }
-      localStorage.removeItem('cdbf_activo');
       limpiar();
-      inicio(root, nombre);
+      inicio(root, identidad);
     };
   };
 }
