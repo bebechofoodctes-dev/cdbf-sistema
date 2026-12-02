@@ -1,9 +1,10 @@
-import { db, authReady } from '../firebase-init/firebase-init.js';
+import { db, authReady, auth, obtenerPermisos } from '../firebase-init/firebase-init.js';
 import {
   collection,
   query,
   where,
   getDocs,
+  getDocFromServer,
   onSnapshot,
   doc,
   setDoc,
@@ -227,11 +228,30 @@ function pagoUI(box) {
   return () => ({ metodo: m, efectivo: +box.querySelector('#ef')?.value || 0, pagaCon: +box.querySelector('#pc')?.value || 0 });
 }
 
+async function identidadCajero() {
+  const p = await obtenerPermisos();
+  if (!p || !p.roles.some(r => r === 'ADMIN' || r === 'CAJERO')) throw new Error('Acceso no autorizado.');
+  const snap = await getDocFromServer(doc(db, 'staff', p.staff_id));
+  const datos = snap.data();
+  if (!datos || datos.activo !== true || datos.uid !== p.uid || !String(datos.nombre || '').trim() || auth.currentUser?.uid !== p.uid) throw new Error('Identidad del empleado no válida.');
+  return { uid: p.uid, staff_id: p.staff_id, nombre: String(datos.nombre).trim() };
+}
+
 export async function mount(root) {
   limpiar();
-  await authReady;
-  const ses = JSON.parse(sessionStorage.getItem('cajero') || 'null');
-  ses ? panel(root, ses) : login(root);
+  try {
+    const identidad = await identidadCajero();
+    let ses = null;
+    try { ses = JSON.parse(sessionStorage.getItem('cajero') || 'null'); } catch {}
+    const jornada = await obtenerJornadaAbierta();
+    if (!root.isConnected || auth.currentUser?.uid !== identidad.uid) return;
+    if (ses?.uid === identidad.uid && ses.j === jornada?.id && jornada) {
+      await panel(root, { ...ses, ...identidad });
+    } else {
+      sessionStorage.removeItem('cajero');
+      await login(root);
+    }
+  } catch (e) { root.textContent = e.message || 'No se pudo verificar el acceso.'; }
 }
 
 async function obtenerJornadaAbierta() {
@@ -245,6 +265,8 @@ async function obtenerJornadaAbierta() {
 async function login(root) {
   limpiar();
   await authReady;
+  let identidad;
+  try { identidad = await identidadCajero(); } catch (e) { root.textContent = e.message; return; }
   let est = { jornada: null, error: '' };
   try {
     est.jornada = await obtenerJornadaAbierta();
@@ -253,7 +275,7 @@ async function login(root) {
   }
   const abierta = !!est.jornada;
   root.innerHTML = `<style>${CSS}</style><div class="cj"><div class="cl"><h1>${abierta ? 'Entrar a caja' : 'Apertura de caja'}</h1>
-<label>Nombre y apellido</label><input id="nom" placeholder="Nombre y apellido">
+<label>Empleado identificado</label><p><b>${esc(identidad.nombre)}</b></p>
 ${abierta ? '' : `<label>Efectivo inicial: cantidad de billetes</label><div class="gr">${DEN.map(d =>
 `<div><b>${pesos(d)}</b><input type="number" min="0" inputmode="numeric" data-d="${d}" placeholder="0"></div>`).join('')}</div>
 <div class="tot"><span>Total de apertura</span><span id="tot">${pesos(0)}</span></div>`}
@@ -262,21 +284,27 @@ ${abierta ? '' : `<label>Efectivo inicial: cantidad de billetes</label><div clas
   const err = root.querySelector('.err'), grilla = () => [...root.querySelectorAll('[data-d]')];
   grilla().forEach(i => i.oninput = () => root.querySelector('#tot').textContent = pesos(grilla().reduce((s, x) => s + x.dataset.d * (+x.value || 0), 0)));
   root.querySelector('#ok').onclick = async () => {
-    const nombre = root.querySelector('#nom').value.trim();
-    if (!nombre) { err.textContent = 'Escribí tu nombre y apellido.'; return; }
+    if (est.error || !root.isConnected || auth.currentUser?.uid !== identidad.uid) { err.textContent = 'Volvé a ingresar al módulo.'; return; }
+    const nombre = identidad.nombre;
+    const boton = root.querySelector('#ok');
+    boton.disabled = true;
     beep();
     try {
       const actual = await obtenerJornadaAbierta();
+      if (!root.isConnected || auth.currentUser?.uid !== identidad.uid) return;
+      if (!actual && abierta) { await login(root); return; }
       const ahora = fmtLocal();
       if (actual) {
         await addDoc(collection(db, 'sesiones'), {
           rol: 'CAJERO',
+          uid: identidad.uid,
+          staff_id: identidad.staff_id,
           nombre,
           id_jornada: actual.id,
           hora_ingreso: ahora,
           hora_egreso: ''
         });
-        const s = { nombre, j: actual.id };
+        const s = { ...identidad, j: actual.id };
         sessionStorage.setItem('cajero', JSON.stringify(s));
         panel(root, s);
         return;
@@ -305,16 +333,19 @@ ${abierta ? '' : `<label>Efectivo inicial: cantidad de billetes</label><div clas
       });
       await addDoc(collection(db, 'sesiones'), {
         rol: 'CAJERO',
+        uid: identidad.uid,
+        staff_id: identidad.staff_id,
         nombre,
         id_jornada: ref.id,
         hora_ingreso: ahora,
         hora_egreso: ''
       });
-      const s = { nombre, j: ref.id };
+      const s = { ...identidad, j: ref.id };
       sessionStorage.setItem('cajero', JSON.stringify(s));
       panel(root, s);
     } catch (e) {
       err.textContent = 'No se pudo abrir la caja: ' + (e.message || 'error');
+      boton.disabled = false;
     }
   };
 }
