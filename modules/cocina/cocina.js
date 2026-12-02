@@ -1,3 +1,4 @@
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
 import { db } from '../firebase-init/firebase-init.js';
 import {
   collection,
@@ -9,6 +10,22 @@ import {
   addDoc,
   updateDoc
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+const authCocina = getAuth(db.app);
+const WORKER_URL = 'https://bebecho-notificaciones.nestorhjara17.workers.dev/pedido-listo';
+async function avisarPedido(id, jornada) {
+  try {
+    const usuario = authCocina.currentUser;
+    if (!usuario || usuario.isAnonymous) return;
+    const token = await usuario.getIdToken();
+    const r = await fetch(WORKER_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id_jornada: jornada, id_tanda: id })
+    });
+    if (!r.ok) console.warn('Aviso inmediato no disponible:', r.status);
+  } catch (e) { console.warn('Aviso inmediato no disponible; respaldo automático activo.'); }
+}
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hora = s => {
@@ -24,15 +41,13 @@ const fmtLocal = (d = new Date()) => {
 };
 
 const CSS = `
-.k{--fondo:#151a22;--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--espera:#f0b13c;--proceso:#4da3e0;--listo:#56c48f;--linea:#2f3a48;
+.k{--fondo:#151a22;--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--espera:#f0b13c;--proceso:#4da3e0;--listo:#56c48f;
  background:var(--fondo);color:var(--txt);min-height:100vh;font:18px/1.35 system-ui,sans-serif}
 .k h1{font-size:2rem;margin:0 0 1rem}.k button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:.9rem 1.2rem;cursor:pointer;background:var(--proceso);color:#06121d}
 .k button.sec{background:#2d3846;color:var(--txt)}.k input{display:block;width:100%;font:inherit;padding:.8rem;margin:0 0 .6rem;border-radius:10px;border:2px solid #34404f;background:#10151c;color:var(--txt)}
 .kl{max-width:30rem;margin:0 auto;padding:12vh 1.2rem}.err{color:var(--espera);min-height:1.4em}
 .kh{padding:.8rem 1.2rem;color:var(--tenue);border-bottom:1px solid #2a3340}
 .kb{display:grid;grid-template-columns:repeat(3,1fr);gap:.8rem;padding:.8rem;align-items:start}
-.kb section{padding:0 .6rem}
-.kb section:nth-child(2){border-left:2px solid var(--linea);border-right:2px solid var(--linea)}
 .kb h2{font-size:1.1rem;margin:0 0 .6rem}.kb section:nth-child(1) h2{color:var(--espera)}.kb section:nth-child(2) h2{color:var(--proceso)}.kb section:nth-child(3) h2{color:var(--listo)}
 .c{background:var(--card);border-radius:12px;padding:.9rem;margin-bottom:.7rem;border-left:6px solid var(--espera)}
 .c[data-e=EN_PREPARACION]{border-color:var(--proceso)}.c[data-e=LISTA]{border-color:var(--listo)}
@@ -40,11 +55,7 @@ const CSS = `
 .c h3{margin:0}.c small{color:var(--tenue)}.c ul{list-style:none;padding:0;margin:.6rem 0;font-size:1.25rem}.c li em{display:block;color:var(--espera);font-size:1rem}
 .c p{margin:.3rem 0;color:var(--tenue)}.c .tm{color:var(--txt);font-weight:700;font-size:1.2rem}.c button{width:100%;margin-top:.5rem}
 .kt{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%)}
-@media(max-width:900px){
-  .kb{grid-template-columns:1fr;gap:0}
-  .kb section{padding:.6rem 0}
-  .kb section:nth-child(2){border-left:0;border-right:0;border-top:2px solid var(--linea);border-bottom:2px solid var(--linea)}
-}`;
+@media(max-width:900px){.kb{grid-template-columns:1fr}}`;
 
 let timers = [], unsubs = [], ctx;
 function beep() {
@@ -64,7 +75,11 @@ function limpiar() {
 export function mount(root) {
   limpiar();
   const ses = JSON.parse(sessionStorage.getItem('cocina') || 'null');
-  ses ? tablero(root, ses) : login(root);
+  const cancelar = onAuthStateChanged(authCocina, usuario => {
+    cancelar();
+    if (ses && usuario && !usuario.isAnonymous && ses.uid === usuario.uid) tablero(root, ses);
+    else login(root);
+  });
 }
 
 async function buscarJornadaActiva() {
@@ -96,16 +111,21 @@ async function leerAlertasConfig() {
 function login(root) {
   limpiar();
   root.innerHTML = `<style>${CSS}</style><div class="k"><div class="kl"><h1>¿Quiénes cocinan hoy?</h1>
-    <div id="nom"></div><button class="sec" id="mas">Agregar otra persona</button><p class="err"></p><button id="ok">Entrar a cocina</button></div></div>`;
+    <input id="correo" type="email" autocomplete="username" placeholder="Correo de cocina"><input id="clave" type="password" autocomplete="current-password" placeholder="Contraseña"><div id="nom"></div><button class="sec" id="mas">Agregar otra persona</button><p class="err"></p><button id="ok">Entrar a cocina</button></div></div>`;
   const nom = root.querySelector('#nom'), err = root.querySelector('.err');
   const add = () => nom.insertAdjacentHTML('beforeend', '<input placeholder="Nombre y apellido">');
   add(); root.querySelector('#mas').onclick = add;
   root.querySelector('#ok').onclick = async () => {
     const nombres = [...nom.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
     if (!nombres.length) { err.textContent = 'Escribí al menos un nombre y apellido.'; return; }
+    const correo = root.querySelector('#correo').value.trim();
+    const clave = root.querySelector('#clave').value;
+    if (!correo || !clave) { err.textContent = 'Ingresá el correo y contraseña de cocina.'; return; }
     beep(); // el clic habilita el sonido del navegador
     err.textContent = '';
     try {
+      const credencial = await signInWithEmailAndPassword(authCocina, correo, clave);
+      root.querySelector('#clave').value = '';
       const jornada = await buscarJornadaActiva();
       if (!jornada) {
         err.textContent = 'El cajero todavía no inició las ventas.';
@@ -125,6 +145,7 @@ function login(root) {
 
       const s = {
         nombres,
+        uid: credencial.user.uid,
         j: jornada.id,
         amarillo: jornada.amarillo ?? alertas.amarillo,
         rojo: jornada.rojo ?? alertas.rojo
@@ -219,6 +240,10 @@ function tablero(root, ses) {
       patch.hora_fin_prep = ahora;
     }
     await updateDoc(doc(db, 'tandas', id), patch);
+    if (a === 'LISTA') {
+      // Esperar la ventana de Deshacer; el Worker vuelve a verificar Firestore.
+      setTimeout(() => { void avisarPedido(id, ses.j); }, 6500);
+    }
 
     await addDoc(collection(db, 'eventos'), {
       fecha_hora: ahora,
