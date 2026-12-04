@@ -442,25 +442,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         const tandaSnap = tandaRef ? await tx.get(tandaRef) : null;
         const tandaData = tandaSnap?.exists() ? tandaSnap.data() : tanda;
 
-        // Descuento de stock de socio al marcar como ENTREGADO
-        const itemsFuente = Array.isArray(e.items) && e.items.length ? e.items : (tandaData?.items || []);
-        const descuentosSocio = [];
-        for (const it of itemsFuente) {
-          if (!it || typeof it !== 'object') continue;
-          const descId = it.descuenta_de || it.descuentaId || it.stockSocioId;
-          if (descId && (it.socio || it.socioId || it.es_socio || descId)) {
-            const cantBase = Number(it.c ?? it.cantidad ?? 1);
-            const mult = Number(it.unidades ?? 1);
-            const cantTotal = cantBase * mult;
-            if (cantTotal > 0) {
-              const sRef = doc(db, 'stock_socio', String(descId));
-              const sSnap = await tx.get(sRef);
-              if (sSnap.exists()) {
-                descuentosSocio.push({ sRef, cantTotal });
-              }
-            }
-          }
-        }
+        // El inventario se gestiona exclusivamente desde Cajero.
 
         // Acreditación de puntos por envío (30 pts) al cliente al marcar como ENTREGADO
         const tel = telDigitos(e.telefono_contacto || tandaData?.telefono || tandaData?.tel || '');
@@ -471,10 +453,6 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         const efvoRendir = Number(e.efectivo_a_rendir ?? (tandaData?.metodoPago === 'EFECTIVO' ? tandaData?.total : (tandaData?.metodoPago === 'MIXTO' ? tandaData?.efectivo_monto : 0)) ?? 0);
         const ahora = fmtLocal();
 
-        for (const d of descuentosSocio) {
-          tx.update(d.sRef, { cantidad: increment(-d.cantTotal) });
-        }
-
         if (clienteRef && clienteSnap?.exists() && !e.puntos_envio_acreditados) {
           tx.update(clienteRef, { puntos: increment(PUNTOS_POR_ENVIO) });
         }
@@ -484,8 +462,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           hora_entregado: ahora,
           efectivo_a_rendir: efvoRendir,
           estado_rendicion: efvoRendir > 0 ? 'PENDIENTE' : 'NO_APLICA',
-          puntos_envio_acreditados: Boolean(clienteRef && clienteSnap?.exists()),
-          stock_socio_descontado: descuentosSocio.length > 0
+          puntos_envio_acreditados: Boolean(clienteRef && clienteSnap?.exists())
         });
 
         if (tandaRef && tandaSnap?.exists()) {
