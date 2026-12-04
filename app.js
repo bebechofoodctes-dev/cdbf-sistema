@@ -2,6 +2,11 @@ import { router } from './core/router.js';
 import { auth, authReady, iniciarSesion, obtenerPermisos, cerrarSesion } from './modules/firebase-init/firebase-init.js';
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
 
+const loginCSS = document.createElement('link');
+loginCSS.rel = 'stylesheet';
+loginCSS.href = new URL('./styles/login.css', import.meta.url).href;
+document.head.append(loginCSS);
+
 const modulos = { cajero: '🧾 Cajero', cocina: '👨‍🍳 Cocina', delivery: '🛵 Delivery', admin: '📊 Admin' };
 let permisos = null;
 let ocupado = false;
@@ -14,13 +19,31 @@ function menu() {
   botonSalir.hidden = !auth.currentUser || auth.currentUser.isAnonymous;
 }
 function login(cont) {
-  cont.innerHTML = `<div class="welcome-screen"><h1>🍔 Sistema CDBF</h1><form id="login-cdbf"><p>Ingresá con tu cuenta personal</p><p><input name="correo" type="email" placeholder="Correo electrónico" autocomplete="username" required></p><p><input name="clave" type="password" placeholder="Contraseña" autocomplete="current-password" required></p><button type="submit">Iniciar sesión</button><p role="status"></p></form></div>`;
+  cont.innerHTML = `<section class="cdbf-login" aria-label="Acceso BebechoFood y CavaDrinks">
+    <div class="cdbf-login-panel">
+      <div class="cdbf-login-brand" role="img" aria-label="BebechoFood × CavaDrinks"></div>
+      <form id="login-cdbf">
+        <label class="cdbf-login-field"><span aria-hidden="true">✉</span><input name="correo" type="email" aria-label="Correo electrónico" placeholder="Correo electrónico" autocomplete="username" required></label>
+        <div class="cdbf-login-field"><span aria-hidden="true">♙</span><input name="clave" type="password" aria-label="Contraseña" placeholder="Contraseña" autocomplete="current-password" required><button class="cdbf-eye" type="button" aria-label="Mostrar contraseña" aria-pressed="false"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+        <button class="cdbf-submit" type="submit">INICIAR SESIÓN <span aria-hidden="true">»</span></button>
+        <p role="status" aria-live="polite"></p>
+      </form>
+      <div class="cdbf-login-footer" role="img" aria-label="¿Listo para comenzar tu misión?"></div>
+    </div>
+  </section>`;
   const form = cont.querySelector('form');
+  const ojo = form.querySelector('.cdbf-eye');
+  ojo.addEventListener('click', () => {
+    const visible = form.elements.clave.type === 'password';
+    form.elements.clave.type = visible ? 'text' : 'password';
+    ojo.setAttribute('aria-pressed', String(visible));
+    ojo.setAttribute('aria-label', visible ? 'Ocultar contraseña' : 'Mostrar contraseña');
+  });
   form.addEventListener('submit', async e => {
     e.preventDefault();
     if (ocupado) return;
     ocupado = true;
-    const boton = form.querySelector('button');
+    const boton = form.querySelector('button[type=submit]');
     boton.disabled = true;
     const estado = form.querySelector('[role=status]');
     try {
