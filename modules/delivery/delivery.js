@@ -37,6 +37,18 @@ const montoRealEnvio = obj => Number(obj?.costo_envio_repartidor ?? obj?.envioBa
 const telDigitos = tel => String(tel || '').replace(/\D/g, '').replace(/^0+/, '');
 const PUNTOS_POR_ENVIO = 30;
 
+// El efectivo pendiente se registra en Cajero al crear el envío.
+function pagoPedido(e, tanda) {
+  const importe = v => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : null;
+  const metodo = _U(tanda?.metodoPago);
+  const efectivo = importe(e.efectivo_a_rendir) ?? importe(tanda?.efectivo_monto) ?? (metodo === 'EFECTIVO' ? importe(tanda?.total) : null);
+  const transferencia = importe(tanda?.transferencia_monto);
+  if (efectivo === null) return { clase: 'pendiente', texto: 'VERIFICAR PAGO CON CAJERO' };
+  if (efectivo === 0) return { clase: 'abonado', texto: 'PEDIDO ABONADO · No cobrar' };
+  if (metodo === 'MIXTO' || (transferencia !== null && transferencia > 0)) return { clase: 'pendiente', texto: `PAGO MIXTO · Cobrar ${pesos(efectivo)} en efectivo` };
+  return { clase: 'pendiente', texto: `COBRAR EN EFECTIVO · ${pesos(efectivo)}` };
+}
+
 const CSS = `
 .dv{--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--acento:#4da3e0;--ok:#56c48f;--aviso:#f0b13c;max-width:42rem;margin:0 auto;padding:1rem;color:var(--txt);font:17px/1.35 system-ui,sans-serif}
 .dv h1,.dv h2{margin:.2rem 0 .8rem}.dv h2{font-size:1.1rem;color:var(--tenue)}.dv button,.dv select,.dv a.bt{font:inherit;font-weight:700;border:0;border-radius:10px;padding:.9rem 1rem;cursor:pointer;background:var(--acento);color:#06121d;width:100%;display:block;text-align:center;text-decoration:none;margin-top:.5rem}
@@ -45,6 +57,8 @@ const CSS = `
 .dv .c small,.dv .tenue{color:var(--tenue)}.dv ul{padding-left:1.1rem;margin:.4rem 0}.dv iframe{width:100%;height:38vh;border:0;border-radius:12px;background:#10151c}
 .dv .g{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}.dv .g div{background:var(--card);border-radius:10px;padding:.7rem}.dv .g b{display:block;font-size:1.25rem}.dv .err{color:var(--aviso);min-height:1.3em}
 .monto-envio-tag{background:#10151c;padding:.4rem .6rem;border-radius:6px;border:1px solid #34404f;margin-top:.4rem;display:inline-block;font-weight:bold;color:var(--ok)}
+.dv .pago-tag{padding:.65rem .75rem;margin:.55rem 0;border-radius:8px;font-weight:700;border:1px solid currentColor;background:#10151c}
+.dv .pago-tag.abonado{color:var(--ok)}.dv .pago-tag.pendiente{color:var(--aviso)}
 .drawer-historial{position:fixed;right:-360px;top:0;width:340px;height:100%;background:#151a22;border-left:2px solid #34404f;box-shadow:-4px 0 15px rgba(0,0,0,.5);transition:right .3s ease;z-index:9999;padding:1rem;display:flex;flex-direction:column;box-sizing:border-box;color:var(--txt)}
 .drawer-historial.open{right:0}
 .drawer-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;border-bottom:1px solid #2a3340;padding-bottom:.5rem}
@@ -264,6 +278,7 @@ ${items.map(item => `
     return `<article class="c ${p.estado === 'EN_CAMINO' ? 'mio' : p.listo ? 'listo' : ''}"><b>${esc(p.cliente)}</b> <small>${esc(p.cuenta || '')}</small>
 <ul>${itemsTxt.map(i => `<li>${esc(i)}</li>`).join('')}</ul><div>${esc(p.dir || 'Ubicación en enlace')}</div>
 <div class="monto-envio-tag">Monto del envío: ${pesos(costoEnvio)}</div>
+<div class="pago-tag ${p.pago.clase}">${esc(p.pago.texto)}</div>
 <a class="bt sec" target="_blank" rel="noopener" href="https://wa.me/${wa(p.tel)}?text=${encodeURIComponent(`Hola ${primero(p.cliente)}, soy el delivery de BebechoFood&CavaDrinks y estoy llevando tu pedido`)}">WhatsApp a ${esc(primero(p.cliente))}</a><button class="sec" data-m="${esc(p.id)}">Ver en el mapa</button>
 ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado</button>`
       : `<button data-t="${esc(p.id)}" ${p.listo ? '' : 'disabled'}>${p.listo ? 'Tomar pedido' : 'En cocina, esperá…'}</button>`}</article>`;
@@ -326,6 +341,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           items: itemsCombinados,
           envio: montoRealEnvio(e),
           estado: e.estado_reparto,
+          pago: pagoPedido(e, tanda),
           listo: todasListas
         };
       });
