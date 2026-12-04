@@ -410,52 +410,20 @@ async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items
   });
 }
 
-async function moverStockSocio(productoKey, delta, tipoMov, idCuenta, usuario) {
-  const key = _U(productoKey);
-  if (!key) return;
-  const stRef = doc(db, 'stock_socio', slugId(key));
-  await runTransaction(db, async tx => {
-    const snap = await tx.get(stRef);
-    if (!snap.exists()) return;
-    const data = snap.data();
-    if (data.stock === '' || data.stock === null || data.stock === undefined) return;
-    const ant = Number(data.stock) || 0;
-    const nuevo = Math.max(0, ant + delta);
-    tx.update(stRef, {
-      stock: nuevo,
-      actualizado_por: usuario || 'Cajero',
-      fecha_hora: fmtLocal()
-    });
-    const movRef = doc(collection(db, 'stock_movimientos'));
-    tx.set(movRef, {
-      fecha_hora: fmtLocal(),
-      producto: data.producto || productoKey,
-      tipo: tipoMov,
-      cantidad: nuevo - ant,
-      stock_resultante: nuevo,
-      id_cuenta: idCuenta || '',
-      usuario: usuario || 'Cajero'
-    });
-  });
+function obtenerClavesDescuentoItem(item, socioMap = {}) {
+  const soc = socioMap[_U(item.n)];
+  const lista = parseDescuentaDe(soc?.descuenta_de?.length ? soc.descuenta_de : (item.descuenta_de?.length ? item.descuenta_de : item.ops)).map(_U);
+  if (item.op) return [_U(item.op)];
+  if (lista.length) return [...new Set(lista)];
+  return _U(item.t || soc?.tipo) === 'BEBIDA' && item.n ? [_U(item.n)] : [];
 }
 
-function obtenerClavesDescuentoItem(item, socioMap = {}) {
-  const soc = socioMap[_U(item.n)] || null;
-  const rawDesc = Array.isArray(item.descuenta_de) && item.descuenta_de.length
-    ? item.descuenta_de
-    : (soc && soc.descuenta_de?.length ? soc.descuenta_de : (Array.isArray(item.ops) ? item.ops : []));
-  const listaDesc = parseDescuentaDe(rawDesc);
-
-  if (listaDesc.length > 0) {
-    return listaDesc.map(k => _U(k));
-  }
-  if (item.op) {
-    return [_U(item.op)];
-  }
-  if (_U(item.t || soc?.tipo) === 'BEBIDA' && item.n) {
-    return [_U(item.n)];
-  }
-  return [];
+function registrarMovimiento(tx, ref, data, delta, nuevo, tipo, cuenta, usuario) {
+  tx.update(ref, {stock: nuevo, actualizado_por: usuario, fecha_hora: fmtLocal()});
+  tx.set(doc(collection(db, 'stock_movimientos')), {
+    fecha_hora: fmtLocal(), producto: data.producto || ref.id, stock_id: ref.id,
+    tipo, cantidad: delta, stock_resultante: nuevo, id_cuenta: cuenta, usuario
+  });
 }
 
 async function cargarDatosCajero() {
@@ -499,6 +467,7 @@ async function cargarDatosCajero() {
     const nom = _U(x.producto || d.id);
     if (!nom || x.stock === '' || x.stock === null || x.stock === undefined) return;
     stock[nom] = {
+      id: d.id,
       producto: x.producto || d.id,
       stock: Number(x.stock) || 0,
       minimo: x.minimo === '' || x.minimo === null || x.minimo === undefined ? 0 : Number(x.minimo) || 0
@@ -525,7 +494,7 @@ async function cargarDatosCajero() {
     const soc = socioMap[_U(nombre)];
     const esPromo = x.promo === true || _U(x.promo) === 'SI' || /^PROMO\b|^FLASH/i.test(nombre);
     const disp = x.disponible !== false && _U(x.disponible) !== 'NO' && x.disp !== false;
-    const descArr = parseDescuentaDe(x.descuenta_de ?? (soc ? soc.descuenta_de : x.ops));
+    const descArr = parseDescuentaDe(soc?.descuenta_de?.length ? soc.descuenta_de : (x.descuenta_de ?? x.ops));
 
     catalogo.push({
       id: d.id,
@@ -718,17 +687,27 @@ ${lista.map(t => {
   if ($('#btnCloseStock')) $('#btnCloseStock').onclick = () => drawer.classList.remove('open');
   if ($('#searchStock')) $('#searchStock').oninput = (e) => renderStock(e.target.value);
 
-  const devolverStockTanda = async (tanda) => {
-    for (const i of (tanda.itemsRaw || tanda.items || [])) {
-      const claves = obtenerClavesDescuentoItem(i, D.socioMap);
-      const mult = Number(i.unidades || D.socioMap[_U(i.n)]?.unidades || 1) || 1;
-      const cantDevolver = (Number(i.c || i.cant || 1)) * mult;
-      for (const stockKey of claves) {
-        if (stockKey && cantDevolver > 0) {
-          await moverStockSocio(stockKey, cantDevolver, 'DEVOLUCION', tanda.cuenta || tanda.id, ses.nombre);
-        }
+  const devolverStockTanda = async (tanda, cambios, eliminar = false) => {
+    const ref = doc(db, 'tandas', tanda.id);
+    await runTransaction(db, async tx => {
+      const snap = await tx.get(ref);
+      if (!snap.exists() || !puedeEditarOCancelar(snap.data())) throw new Error('El pedido ya no se puede modificar o cancelar.');
+      const actual = snap.data();
+      const movs = actual.stock_descontado;
+      if (!Array.isArray(movs) && (actual.items || []).some(i => obtenerClavesDescuentoItem(i, D.socioMap).length)) {
+        throw new Error('Pedido anterior sin registro exacto de stock. Revisar inventario antes de cancelar o modificar.');
       }
-    }
+      const lecturas = await Promise.all((movs || []).map(async m => {
+        const r = doc(db, 'stock_socio', m.id);
+        return {m, r, snap: await tx.get(r)};
+      }));
+      for (const {m,r,snap} of lecturas) {
+        if (!snap.exists() || !Number.isFinite(Number(snap.data().stock)) || !Number.isFinite(m.cantidad) || m.cantidad <= 0) throw new Error('No se puede restituir el stock de ' + m.id);
+        registrarMovimiento(tx,r,snap.data(),m.cantidad,Number(snap.data().stock)+m.cantidad,'DEVOLUCION',actual.cuenta,ses.nombre);
+      }
+      if (eliminar) tx.delete(ref);
+      else tx.update(ref, {...cambios, stock_restituido: true});
+    });
   };
 
   const eliminarEnvioAsociado = async (tandaId, cuenta) => {
@@ -777,9 +756,8 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
         alert('Este pedido ya fue finalizado o cobrado y no se puede modificar.');
         return;
       }
-      await devolverStockTanda(tanda);
+      try { await devolverStockTanda(tanda, {}, true); } catch(e) { alert(e.message); return; }
       await eliminarEnvioAsociado(tanda.id, tanda.cuenta);
-      await deleteDoc(doc(db, 'tandas', tanda.id));
       await addDoc(collection(db, 'eventos'), {
         fecha_hora: fmtLocal(),
         id_jornada: ses.j,
@@ -803,15 +781,13 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
       const m = prompt('Motivo de la cancelación:');
       if (!m || !m.trim()) return;
 
-      await updateDoc(doc(db, 'tandas', tanda.id), {
+      try { await devolverStockTanda(tanda, {
         estado: 'CANCELADO',
         estado_cocina: 'CANCELADA',
         motivo_cancelacion: m.trim(),
         canceladoPor: ses.nombre,
         canceladoEn: fmtLocal()
-      });
-
-      await devolverStockTanda(tanda);
+      }); } catch(e) { alert(e.message); return; }
 
       const relEnvios = enviosSnapshotDocs.filter(e => (tanda.id && e.id_tanda === tanda.id) || (tanda.cuenta && e.id_cuenta === tanda.cuenta));
       await Promise.all(relEnvios.map(e => updateDoc(doc(db, 'envios', e.id), { estado_reparto: 'CANCELADO' }).catch(() => {})));
@@ -1024,7 +1000,8 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
       const nom = _U(x.producto || d.id);
       if (!nom || x.stock === '' || x.stock === null || x.stock === undefined) return;
       nextStock[nom] = {
-        producto: x.producto || d.id,
+        id: d.id,
+      producto: x.producto || d.id,
         stock: Number(x.stock) || 0,
         minimo: x.minimo === '' || x.minimo === null || x.minimo === undefined ? 0 : Number(x.minimo) || 0
       };
@@ -1397,9 +1374,9 @@ ${S.tipo === 'DELIVERY' ? `
       if (!p) return;
       const descList = obtenerClavesDescuentoItem(p, D.socioMap);
       let opElegida = '';
-      if (descList.length === 1 && p.t === 'BEBIDA') {
+      if (descList.length === 1 && ['BEBIDA','COMBO'].includes(p.t)) {
         opElegida = descList[0];
-      } else if (descList.length > 1 && p.t === 'BEBIDA' && !p.promo && !/^PROMO\b|^FLASH/i.test(p.n)) {
+      } else if (descList.length > 1 && ['BEBIDA','COMBO'].includes(p.t)) {
         const txt = descList.map((o, idx) => `${idx + 1}. ${o}`).join('\n');
         const sel = prompt(`Elegí la opción de bebida para ${p.n}:\n${txt}`, '1');
         const idx = parseInt(sel, 10) - 1;
@@ -1550,6 +1527,9 @@ ${S.tipo === 'DELIVERY' ? `
       if (S.tipo !== 'SALON' && !pg.metodo) { if (err) err.textContent = 'Elegí el método de pago.'; return; }
 
       const demanda = {};
+      for (const i of itemsArr) {
+        if (['BEBIDA','COMBO'].includes(i.t) && obtenerClavesDescuentoItem(i,D.socioMap).length > 1 && !i.op) { if(err) err.textContent = 'Elegí la bebida de ' + i.n; return; }
+      }
       itemsArr.forEach(i => {
         const clavesDesc = obtenerClavesDescuentoItem(i, D.socioMap);
         const mult = Number(i.unidades || D.socioMap[_U(i.n)]?.unidades || 1) || 1;
@@ -1604,7 +1584,8 @@ ${S.tipo === 'DELIVERY' ? `
       const ef = pg.metodo === 'EFECTIVO' ? c.total : pg.metodo === 'MIXTO' ? Math.min(Math.max(Number(pg.efectivo) || 0, 0), c.total) : 0;
       const tr = S.tipo === 'SALON' ? 0 : (c.total - ef);
 
-      const docRef = await addDoc(collection(db, 'tandas'), {
+      const docRef = doc(collection(db, 'tandas'));
+      const pedido = {
         id_jornada: ses.j,
         cuenta: cuentaId,
         tipo: S.tipo,
@@ -1636,10 +1617,9 @@ ${S.tipo === 'DELIVERY' ? `
         hora_envio: ahora,
         fecha: ahora,
         usuario: ses.nombre
-      });
-
-      if (S.tipo === 'DELIVERY') {
-        await addDoc(collection(db, 'envios'), {
+      };
+      const envioRef = doc(collection(db, 'envios'));
+      const envio = S.tipo === 'DELIVERY' ? {
           id_jornada: ses.j,
           id_tanda: docRef.id,
           id_cuenta: cuentaId,
@@ -1656,16 +1636,41 @@ ${S.tipo === 'DELIVERY' ? `
           efectivo_a_rendir: ef,
           estado_rendicion: ef > 0 ? 'PENDIENTE' : 'NO_APLICA',
           hora_creado: ahora
+      } : null;
+      const boton = $('#env'); boton.disabled = true;
+      try {
+        await runTransaction(db, async tx => {
+          const porId = new Map();
+          for (const [k,cantidad] of Object.entries(demanda)) {
+            const id = D.stock[k]?.id;
+            if (!id) throw new Error('Producto sin inventario asociado: ' + k);
+            porId.set(id,(porId.get(id)||0)+cantidad);
+          }
+          const lecturas = await Promise.all([...porId].map(async ([id,cantidad]) => {
+            const ref = doc(db,'stock_socio',id);
+            return {id,cantidad,ref,snap:await tx.get(ref)};
+          }));
+          const movimientos = [];
+          for (const {id,cantidad,ref,snap} of lecturas) {
+            const data = snap.data();
+            if (!snap.exists() || data.stock == null || data.stock === '' || !Number.isFinite(Number(data.stock)) || !Number.isFinite(cantidad) || cantidad <= 0) throw new Error('Inventario inválido: ' + id);
+            const anterior = Number(data.stock);
+            if (D.bloqStock && anterior < cantidad) throw new Error('Sin stock suficiente de ' + (data.producto || id));
+            const descontado = Math.min(Math.max(0,anterior),cantidad);
+            if (descontado > 0) {
+              registrarMovimiento(tx,ref,data,-descontado,anterior-descontado,'VENTA',cuentaId,ses.nombre);
+              movimientos.push({id,cantidad:descontado});
+            }
+          }
+          tx.set(docRef,{...pedido,stock_descontado:movimientos,stock_restituido:false});
+          if (envio) tx.set(envioRef,envio);
         });
-      }
+      } catch(e) { if(err) err.textContent = e.message; boton.disabled = false; return; }
 
-      for (const k of Object.keys(demanda)) {
-        await moverStockSocio(k, -demanda[k], 'VENTA', cuentaId, ses.nombre);
-      }
 
       let infoPts = null;
       if (S.tipo !== 'SALON') {
-        infoPts = await acreditarPuntosCliente({
+        try { infoPts = await acreditarPuntosCliente({
           nombre: val('#nom'),
           telefono: telDig,
           direccion: val('#dir'),
@@ -1673,11 +1678,12 @@ ${S.tipo === 'DELIVERY' ? `
           items: itemsFormateados,
           config: D.config,
           reglas: D.reglas
-        });
+        }); } catch(e) { console.error(e); alert("Pedido registrado, pero no se pudieron acreditar los puntos. No volver a cargarlo."); }
       }
 
       const vuelto = pg.pagaCon > ef && ef > 0 ? pg.pagaCon - ef : 0;
       resetFormulario();
+      boton.disabled = false;
       if (err) {
         err.className = 'ok';
         const txtPts = infoPts && infoPts.puntosGanados > 0
