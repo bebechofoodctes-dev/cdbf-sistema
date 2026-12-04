@@ -1,0 +1,21 @@
+body:has(.cdbf-login) { background:#100b13; }
+body:has(.cdbf-login) #main-nav { display:none; }
+.cdbf-login { min-height:100vh; min-height:100dvh; display:grid; place-items:center; background:radial-gradient(ellipse at 50% 25%,#402016,#100b13 75%); }
+.cdbf-login-panel { width:min(100%,460px); overflow:hidden; background:#1c1015; box-shadow:0 0 60px #0009; }
+.cdbf-login-brand { aspect-ratio: 1.264; background:url('../icons/login-bg.webp') center/100% 100% no-repeat; }
+#login-cdbf { display:grid; gap:16px; padding:8px 12% 0; background:linear-gradient(#1c1015,#170e19); }
+.cdbf-login-field { display:flex; align-items:center; gap:12px; min-height:54px; padding:0 14px; border:2px solid transparent; border-radius:17px; background:linear-gradient(#201923,#201923) padding-box,linear-gradient(110deg,#6ad8ff,#f58ae8) border-box; box-shadow:0 0 12px #b26af54a; color:#fff1dc; }
+.cdbf-login-field > span { font-size:24px; }
+.cdbf-login-field input { width:100%; min-width:0; flex:1; background:transparent; border:0; color:#fff1dc; font:inherit; font-size:16px; padding:12px 0; outline:none; }
+.cdbf-login-field input::placeholder { color:#e7d9d0; opacity:1; }
+.cdbf-login-field:focus-within { box-shadow:0 0 0 3px #7eeaff66; }
+.cdbf-eye { border:0; background:transparent; color:#fff1dc; padding:8px; cursor:pointer; display:grid; place-items:center; }
+.cdbf-submit { min-height:58px; margin-top:8px; border:3px solid #ff35df; border-radius:40px; background:linear-gradient(120deg,#59134e,#24113c); color:#fff3de; font:800 17px system-ui,sans-serif; box-shadow:0 0 17px #f000c888,inset 0 0 12px #ed42c966; cursor:pointer; }
+.cdbf-submit span { color:#00eaff; font-size:25px; margin-left:8px; }
+.cdbf-submit:disabled { opacity:.6; cursor:wait; }
+.cdbf-login button:focus-visible { outline:3px solid #8cecff; outline-offset:3px; }
+#login-cdbf [role=status] { margin:0; color:#ffb9bd; text-align:center; font-size:14px; }
+#login-cdbf [role=status]:empty { display:none; }
+.cdbf-login-footer { aspect-ratio:2.25; background:url('../icons/login-footer.webp') center/100% 100% no-repeat; }
+@media(min-width:700px) { .cdbf-login { padding:20px; } .cdbf-login-panel { border-radius:22px; } }
+@media(min-width:700px) and (max-height:800px) { .cdbf-login-panel { width:390px; } }
