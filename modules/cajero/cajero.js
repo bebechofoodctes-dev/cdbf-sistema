@@ -360,7 +360,7 @@ function resolverNivelPorPuntos(puntos, reglas) {
   return reglas[0] || { nivel: '8 BITS', beneficio: 'segui participando' };
 }
 
-async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items, config, reglas }) {
+async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items, config, reglas, tandaRef }) {
   const nomNorm = _U(nombre);
   if (!nomNorm || tipo === 'SALON') return null;
 
@@ -382,6 +382,7 @@ async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items
 
   return await runTransaction(db, async tx => {
     const snap = await tx.get(cliRef);
+    if (tandaRef) { const t = await tx.get(tandaRef); if (!t.exists() || t.data().estado === 'CANCELADO' || t.data().puntos_acreditados) return null; }
     const prev = snap.exists() ? snap.data() : {
       nombre: nomNorm,
       puntos: 0,
@@ -406,6 +407,7 @@ async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items
       actualizadoEn: new Date().toISOString()
     };
     tx.set(cliRef, payload, { merge: true });
+    if (tandaRef) tx.update(tandaRef, {puntos_acreditados:{id:cliId,cantidad:puntosGanados}});
     return { puntosGanados, nuevosPuntos, nivel: payload.nivel, multiplicador };
   });
 }
@@ -701,12 +703,23 @@ ${lista.map(t => {
         const r = doc(db, 'stock_socio', m.id);
         return {m, r, snap: await tx.get(r)};
       }));
+      const pts = actual.tipo === 'RETIRO' ? actual.puntos_acreditados : null;
+      const cliRef = pts?.id ? doc(db,'clientes',pts.id) : null;
+      const cliSnap = cliRef ? await tx.get(cliRef) : null;
+      if (cliRef) {
+        const cli = cliSnap.data();
+        const saldo = Number(cli?.puntos ?? cli?.pts);
+        if (!cliSnap.exists() || !Number.isFinite(saldo) || !Number.isFinite(pts.cantidad) || pts.cantidad < 0 || saldo < pts.cantidad) throw new Error('Revisar puntos del cliente antes de continuar.');
+        const nuevos = saldo - pts.cantidad;
+        const nivel = resolverNivelPorPuntos(nuevos,D.reglas);
+        tx.update(cliRef,{puntos:nuevos,nivel:nivel.nivel,beneficio:nivel.beneficio || '',actualizadoEn:new Date().toISOString()});
+      }
       for (const {m,r,snap} of lecturas) {
         if (!snap.exists() || !Number.isFinite(Number(snap.data().stock)) || !Number.isFinite(m.cantidad) || m.cantidad <= 0) throw new Error('No se puede restituir el stock de ' + m.id);
         registrarMovimiento(tx,r,snap.data(),m.cantidad,Number(snap.data().stock)+m.cantidad,'DEVOLUCION',actual.cuenta,ses.nombre);
       }
       if (eliminar) tx.delete(ref);
-      else tx.update(ref, {...cambios, stock_restituido: true});
+      else tx.update(ref, {...cambios, stock_restituido: true, ...(cliRef ? {puntos_restituidos:true} : {})});
     });
   };
 
@@ -720,7 +733,7 @@ ${lista.map(t => {
     const estCoc = _U(t.estado_cocina);
     if (est === 'CANCELADO' || estCoc === 'CANCELADA') return false;
     if (est === 'ENTREGADO') return false;
-    if (t.cobrada === true) return false;
+    if (t.cobrada === true && _U(t.tipo) !== 'RETIRO') return false;
     if (t.a_cocina !== false && (est === 'LISTA' || estCoc === 'LISTA')) return false;
     return true;
   };
@@ -756,7 +769,8 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
         alert('Este pedido ya fue finalizado o cobrado y no se puede modificar.');
         return;
       }
-      try { await devolverStockTanda(tanda, {}, true); } catch(e) { alert(e.message); return; }
+      if (tanda.tipo === 'RETIRO' && !confirm('El retiro ya figura cobrado. Confirmá que devolviste el importe original al cliente antes de cargar el pedido corregido. Revisá también sus puntos.')) return;
+      try { await devolverStockTanda(tanda, tanda.tipo === 'RETIRO' ? {estado:'CANCELADO', estado_cocina:'CANCELADA', cobrada:false, motivo_cancelacion:'Reemplazo por modificación', canceladoPor:ses.nombre, canceladoEn:fmtLocal()} : {}, tanda.tipo !== 'RETIRO'); } catch(e) { alert(e.message); return; }
       await eliminarEnvioAsociado(tanda.id, tanda.cuenta);
       await addDoc(collection(db, 'eventos'), {
         fecha_hora: fmtLocal(),
@@ -777,13 +791,14 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
         alert('Este pedido ya fue finalizado o cobrado. No se puede cancelar desde acá.');
         return;
       }
-      if (!confirm('¿Seguro que querés cancelar este pedido?')) return;
+      if (!confirm(tanda.tipo === 'RETIRO' ? '¿Confirmás la cancelación y que devolviste al cliente el importe cobrado? Revisá también sus puntos.' : '¿Seguro que querés cancelar este pedido?')) return;
       const m = prompt('Motivo de la cancelación:');
       if (!m || !m.trim()) return;
 
       try { await devolverStockTanda(tanda, {
         estado: 'CANCELADO',
         estado_cocina: 'CANCELADA',
+        ...(tanda.tipo === 'RETIRO' ? {cobrada:false} : {}),
         motivo_cancelacion: m.trim(),
         canceladoPor: ses.nombre,
         canceladoEn: fmtLocal()
@@ -1677,7 +1692,8 @@ ${S.tipo === 'DELIVERY' ? `
           tipo: S.tipo,
           items: itemsFormateados,
           config: D.config,
-          reglas: D.reglas
+          reglas: D.reglas,
+          tandaRef: S.tipo === 'RETIRO' ? docRef : null
         }); } catch(e) { console.error(e); alert("Pedido registrado, pero no se pudieron acreditar los puntos. No volver a cargarlo."); }
       }
 
@@ -1704,7 +1720,7 @@ async function cierre(root, ses) {
   const box = root.querySelector('.cl'), q = x => box.querySelectorAll(x);
   const volver = () => { if (box.querySelector('#vol')) box.querySelector('#vol').onclick = () => panel(root, ses); };
 
-  let C = { apertura: 0, efvo: 0, transf: 0, rendido: 0, gastos: 0, pagos: [], socio: 0, bloqueos: [], repDocs: [] };
+  let C = { apertura: 0, efvo: 0, transf: 0, rendido: 0, gastos: 0, gastosEfvo: 0, gastosTransf: 0, pagos: [], socio: 0, bloqueos: [], repDocs: [] };
   try {
     const [tandasSnap, enviosSnap, rendSnap, gastosSnap, repSnap, jSnap] = await Promise.all([
       getDocs(query(collection(db, 'tandas'), where('id_jornada', '==', ses.j))),
@@ -1754,6 +1770,8 @@ async function cierre(root, ses) {
       .reduce((acc, r) => acc + Number(r.monto_ingresado ?? r.montoRendido ?? 0), 0);
 
     C.gastos = gastosPrevios.reduce((acc, g) => acc + Number(g.monto || 0), 0);
+    C.gastosEfvo = gastosPrevios.reduce((acc,g) => acc + Number(g.efectivo_monto ?? (g.metodo_pago === 'TRANSFERENCIA' ? 0 : g.monto) ?? 0),0);
+    C.gastosTransf = gastosPrevios.reduce((acc,g) => acc + Number(g.transferencia_monto ?? (g.metodo_pago === 'TRANSFERENCIA' ? g.monto : 0) ?? 0),0);
 
     C.repDocs = repJornada.filter(r => r.pagado !== 'SI' && Number(r.total_a_pagar || 0) > 0);
     C.pagos = C.repDocs.map(r => ({
@@ -1777,7 +1795,7 @@ async function cierre(root, ses) {
   box.innerHTML = `<h1>Cerrar ventas</h1><label>Efectivo contado: cantidad de billetes</label><div class="gr">${DEN.map(d => `<div><b>${pesos(d)}</b><input type="number" min="0" inputmode="numeric" data-d="${d}" placeholder="0"></div>`).join('')}</div>
 <label>Transferencias recibidas</label><input id="tr" type="number" inputmode="numeric" placeholder="Total de transferencias">
 <label>Gastos</label><div id="gs"></div><button type="button" class="sec" id="mg" style="margin-top:.5rem">Agregar gasto</button>
-${(C.pagos || []).length ? `<label>Pagos a repartidores (salen de la caja)</label>${(C.pagos || []).map(x => `<div class="tot" style="margin:.2rem 0"><span>${esc(x.n)}</span><span>${pesos(x.monto)}</span></div>`).join('')}` : ''}
+${(C.pagos || []).length ? `<label>Pagos a repartidores</label>${(C.pagos || []).map((x,i) => `<div style="margin:.5rem 0"><div class="tot"><span>${esc(x.n)}</span><span>${pesos(x.monto)}</span></div><select data-rep="${i}"><option value="">Elegí medio de pago</option><option value="EFECTIVO">Efectivo</option><option value="TRANSFERENCIA">Transferencia</option><option value="MIXTO">Mixto</option></select><input data-rep-ef="${i}" type="number" min="0" max="${x.monto}" step="0.01" placeholder="Parte en efectivo" hidden></div>`).join('')}` : ''}
 ${C.socio ? `<label>Corresponde al socio de bebidas hoy: <b>${pesos(C.socio)}</b></label><input id="ps" type="number" inputmode="numeric" placeholder="Pago al socio en efectivo (opcional)">` : '<input id="ps" type="hidden" value="0">'}
 <div id="bal" class="tt"></div><p class="err" id="ecier"></p><div id="acc"><button type="button" id="cer">Cerrar ventas</button><button type="button" class="sec" id="vol" style="margin-top:.6rem">Volver a la caja</button></div>`;
   volver();
@@ -1786,21 +1804,30 @@ ${C.socio ? `<label>Corresponde al socio de bebidas hoy: <b>${pesos(C.socio)}</b
     const bil = {}; q('[data-d]').forEach(i => bil[i.dataset.d] = +i.value || 0);
     const gastos = [...q('#gs .gr')].map(r => { const [c, m] = r.querySelectorAll('input'); return { concepto: c.value.trim(), monto: +m.value || 0 }; }).filter(g => g.concepto && g.monto > 0);
     const pagoSocio = Math.max(0, +box.querySelector('#ps')?.value || 0);
-    return { bil, gastos, pagoSocio, contado: DEN.reduce((t, d) => t + d * (bil[d] || 0), 0), gm: gastos.reduce((t, g) => t + g.monto, 0) + pagoSocio };
+    const pagosRep = C.pagos.map((p,i) => {
+      const metodo = box.querySelector(`[data-rep="${i}"]`).value;
+      const input = box.querySelector(`[data-rep-ef="${i}"]`);
+      const efectivo = metodo === 'EFECTIVO' ? p.monto : metodo === 'MIXTO' ? Number(input.value) : 0;
+      const valido = ['EFECTIVO','TRANSFERENCIA','MIXTO'].includes(metodo) && Number.isFinite(efectivo) && (metodo !== 'MIXTO' || (efectivo > 0 && efectivo < p.monto));
+      return {...p,metodo,efectivo,transferencia:p.monto-efectivo,valido};
+    });
+    return { pagosRep, pagosEfvo:pagosRep.reduce((a,p)=>a+p.efectivo,0), pagosTransf:pagosRep.reduce((a,p)=>a+p.transferencia,0), bil, gastos, pagoSocio, contado: DEN.reduce((t, d) => t + d * (bil[d] || 0), 0), gm: gastos.reduce((t, g) => t + g.monto, 0) + pagoSocio };
   };
 
   const bal = () => {
-    const L = leer(), esp = (C.apertura || 0) + (C.efvo || 0) + (C.rendido || 0) - (C.gastos || 0) - L.gm - pagos, dif = L.contado - esp, dt = (+box.querySelector('#tr')?.value || 0) - (C.transf || 0);
+    const L = leer(), esp = (C.apertura || 0) + (C.efvo || 0) + (C.rendido || 0) - C.gastosEfvo - L.gm - L.pagosEfvo, dif = L.contado - esp, dt = (+box.querySelector('#tr')?.value || 0) - (C.transf || 0);
     const txt = x => x === 0 ? 'cuadra' : (x > 0 ? 'sobran ' : 'faltan ') + pesos(Math.abs(x));
     if (box.querySelector('#bal')) {
       box.querySelector('#bal').innerHTML = `<div><span>Efectivo esperado</span><span>${pesos(esp)}</span></div><div><span>Efectivo contado</span><span>${pesos(L.contado)}</span></div>
-<div class="g"><span>Efectivo</span><span class="${dif === 0 ? 'ok' : ''}">${txt(dif)}</span></div><div><span>Transferencias en el sistema</span><span>${pesos(C.transf || 0)}</span></div><div><span>Transferencias declaradas</span><span class="${dt === 0 ? 'ok' : ''}">${txt(dt)}</span></div>`;
+<div><span>Pagos a repartidores en efectivo</span><span>${pesos(L.pagosEfvo)}</span></div><div><span>Pagos a repartidores por transferencia</span><span>${pesos(L.pagosTransf)}</span></div><div><span>Transferencias netas de egresos</span><span>${pesos(C.transf-C.gastosTransf-L.pagosTransf)}</span></div><div class="g"><span>Efectivo</span><span class="${dif === 0 ? 'ok' : ''}">${txt(dif)}</span></div><div><span>Transferencias en el sistema</span><span>${pesos(C.transf || 0)}</span></div><div><span>Transferencias declaradas</span><span class="${dt === 0 ? 'ok' : ''}">${txt(dt)}</span></div>`;
     }
   };
 
   const mas = () => { if (box.querySelector('#gs')) { box.querySelector('#gs').insertAdjacentHTML('beforeend', '<div class="gr" style="margin-top:.4rem"><input placeholder="Concepto"><input type="number" inputmode="numeric" placeholder="Monto"></div>'); box.querySelectorAll('#gs input').forEach(i => i.oninput = bal); } };
   if (box.querySelector('#mg')) box.querySelector('#mg').onclick = mas;
   q('[data-d],#tr,#ps').forEach(i => i.oninput = bal);
+  q('[data-rep]').forEach(i => i.onchange = () => { const ef = box.querySelector(`[data-rep-ef="${i.dataset.rep}"]`); ef.hidden = i.value !== 'MIXTO'; ef.style.display = ef.hidden ? 'none' : ''; bal(); });
+  q('[data-rep-ef]').forEach(i => { i.style.display='none'; i.oninput=bal; });
   mas(); bal();
 
   if (box.querySelector('#cer')) {
@@ -1811,8 +1838,10 @@ ${C.socio ? `<label>Corresponde al socio de bebidas hoy: <b>${pesos(C.socio)}</b
         if (box.querySelector('#si')) {
           box.querySelector('#si').onclick = async () => {
             const L = leer();
+            if (L.pagosRep.some(p=>!p.valido)) { box.querySelector('#ecier').textContent='Elegí un medio de pago válido para cada repartidor y completá los pagos mixtos.'; return; }
+            box.querySelector('#si').disabled = true;
             const ahora = fmtLocal();
-            const esp = (C.apertura || 0) + (C.efvo || 0) + (C.rendido || 0) - (C.gastos || 0) - L.gm - pagos;
+            const esp = (C.apertura || 0) + (C.efvo || 0) + (C.rendido || 0) - C.gastosEfvo - L.gm - L.pagosEfvo;
             const dif = L.contado - esp;
             const trDecl = +box.querySelector('#tr')?.value || 0;
 
@@ -1838,18 +1867,14 @@ ${C.socio ? `<label>Corresponde al socio de bebidas hoy: <b>${pesos(C.socio)}</b
               });
             }
 
-            for (const pRep of C.pagos) {
-              const gRef = await addDoc(collection(db, 'gastos'), {
-                id_jornada: ses.j,
-                fecha_hora: ahora,
-                tipo: 'PAGO_REPARTIDOR',
-                concepto: 'Pago diario ' + pRep.n,
-                monto: pRep.monto,
-                registrado_por: ses.nombre
-              });
-              await updateDoc(doc(db, 'repartidores_jornada', pRep.id), {
-                pagado: 'SI',
-                id_gasto_pago: gRef.id
+            for (const pRep of L.pagosRep) {
+              const repRef = doc(db,'repartidores_jornada',pRep.id);
+              const gRef = doc(collection(db,'gastos'));
+              await runTransaction(db,async tx => {
+                const snap = await tx.get(repRef);
+                if (!snap.exists() || snap.data().pagado === 'SI' || Number(snap.data().total_a_pagar) !== pRep.monto) throw new Error('El pago del repartidor cambió. Volvé a abrir el cierre.');
+                tx.set(gRef,{id_jornada:ses.j,fecha_hora:ahora,tipo:'PAGO_REPARTIDOR',concepto:'Pago diario '+pRep.n,monto:pRep.monto,metodo_pago:pRep.metodo,efectivo_monto:pRep.efectivo,transferencia_monto:pRep.transferencia,registrado_por:ses.nombre});
+                tx.update(repRef,{pagado:'SI',id_gasto_pago:gRef.id,metodo_pago:pRep.metodo,efectivo_monto:pRep.efectivo,transferencia_monto:pRep.transferencia});
               });
             }
 
@@ -1863,6 +1888,8 @@ ${C.socio ? `<label>Corresponde al socio de bebidas hoy: <b>${pesos(C.socio)}</b
               transferencias_declaradas: trDecl,
               transferencias_sistema: C.transf,
               gastos_total: C.gastos + L.gm + pagos,
+              gastos_efectivo: C.gastosEfvo + L.gm + L.pagosEfvo,
+              gastos_transferencia: C.gastosTransf + L.pagosTransf,
               efectivo_esperado: esp,
               diferencia: dif,
               confirmado: 'SI'
