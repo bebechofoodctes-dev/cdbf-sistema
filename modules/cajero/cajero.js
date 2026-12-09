@@ -161,14 +161,14 @@ function imprimirTicketDirecto(pedidoData) {
     <tbody>
       ${items.map(i => {
         const cant = Number(i.c || i.cant || 1);
-        const precioUnit = Number(i.p || i.precio || 0);
+        const precioUnit = Number(i.p ?? i.precio ?? 0);
         const marcaAjuste = i.ajuste_manual ? ' [Ajuste manual]' : '';
         return `
         <tr>
           <td class="cen">${cant}</td>
           <td>${escH(i.n || i.nombre || i.desc || i)}${i.op ? ' (' + escH(i.op) + ')' : ''}${escH(marcaAjuste)}</td>
           <td class="num">${pForm(precioUnit)}</td>
-          <td class="num">${pForm(precioUnit * cant)}</td>
+          <td class="num">${pForm(i.total_linea ?? precioUnit * cant)}</td>
         </tr>`;
       }).join('')}
     </tbody>
@@ -178,6 +178,8 @@ function imprimirTicketDirecto(pedidoData) {
     <div class="totales-row"><span>Subtotal:</span> <span>${pForm(subtotal)}</span></div>
     <div class="totales-row"><span>Envío${pedidoData.envio_bonificado ? ' (bonificado)' : ''}:</span> <span>${pForm(envio)}</span></div>
     <div class="totales-row"><span>Total descuento:</span> <span>${pForm(totalDescuento)}</span></div>
+    ${pedidoData.ajuste_redondeo ? `<div class="totales-row"><span>Ajuste de redondeo (incluido):</span> <span>${pForm(pedidoData.ajuste_redondeo)}</span></div>` : ''}
+    <div class="totales-row"><span>Productos netos:</span> <span>${pForm(totalPagar - envio)}</span></div>
     ${notaDescuento ? `<div class="totales-row"><span><i>${notaDescuento}</i></span> <span></span></div>` : ''}
     <div class="totales-row total-final"><span>Total a pagar:</span> <span>${pForm(totalPagar)}</span></div>
   </div>
@@ -186,6 +188,7 @@ function imprimirTicketDirecto(pedidoData) {
     *** Ahorraste en tu compra ${pForm(ahorro)}!! ***
   </div>
 
+  ${pedidoData.puntos_estimados > 0 ? `<div class="ahorro-footer">¡Sumarás ${pedidoData.puntos_estimados} puntos con tu compra!</div>` : ''}
   <script>
     window.onload = () => { window.print(); };
   </script>
@@ -1428,7 +1431,9 @@ ${S.tipo === 'DELIVERY' ? `
 
   const obtenerDatosActuales = () => {
     const c = calc();
+    const elegible = i => (D.cats || []).includes(_U(i.cat)) && _U(i.t || 'COMIDA') === 'COMIDA' && !i.promo && !/^PROMO\b|^FLASH/i.test(i.n);
     const itemsParaTicket = Object.values(S.items).map(i => ({
+      total_linea: Math.round(Number(i.p) * Number(i.c) * (1 - (elegible(i) ? c.pct : 0)) * 100) / 100,
       n: i.n,
       c: i.c,
       p: i.p,
@@ -1436,6 +1441,11 @@ ${S.tipo === 'DELIVERY' ? `
       op: i.op,
       ajuste_manual: !!i.ajuste_manual
     }));
+    // El redondeo global se muestra por separado, sin alterar el cobro.
+    const ajusteRedondeo = Math.round((c.rd - itemsParaTicket.reduce((a,i) => a + i.total_linea, 0)) * 100) / 100;
+    const diasDobles = String(D.config.puntos_dobles_dias || 'MIERCOLES, JUEVES').split(',').map(_U);
+    const topeXP = Number(D.config.puntos_dobles_tope_xp ?? 800) || 800;
+    const multiplicador = diasDobles.includes(diaActual()) && c.pts < topeXP ? 2 : 1;
     const tieneAjuste = itemsParaTicket.some(i => i.ajuste_manual);
     const notas = [];
     if (c.sinDescuentoPorCombo || c.avisoComboParcial) notas.push('Descuento no aplicable en combos');
@@ -1447,6 +1457,8 @@ ${S.tipo === 'DELIVERY' ? `
       nivel_cliente: c.nivel || 'Cliente',
       direccion: val('#dir') || (S.tipo === 'SALON' ? 'Mesa ' + (val('#mesa') || '') : 'Retiro en local'),
       items: itemsParaTicket,
+      ajuste_redondeo: ajusteRedondeo,
+      puntos_estimados: val('#nom') ? c.ptsGanadosBase * multiplicador : 0,
       subtotal: c.sub,
       envio: c.envioCliente,
       envio_bonificado: c.gratis || c.bonificado,
@@ -1488,11 +1500,12 @@ ${S.tipo === 'DELIVERY' ? `
         o: String(it.o || '').trim(),
         op: opProd,
         cat: it.cat || 'GENERAL',
+        promo: it.promo ?? D.catalogo.find(p => _U(p.n) === _U(nProd))?.promo ?? false,
         t: it.t || 'COMIDA',
         a_cocina: it.a_cocina !== false,
         detalle_cocina: '',
-        parte_nuestra: Number(it.parte_nuestra ?? precioActual),
-        parte_socio: Number(it.parte_socio ?? 0),
+        parte_nuestra: Number(it.parte_nuestra_original ?? it.parte_nuestra ?? precioActual),
+        parte_socio: Number(it.parte_socio_original ?? it.parte_socio ?? 0),
         suma_puntos: it.suma_puntos !== false,
         descuenta_de: parseDescuentaDe(it.descuenta_de),
         ops: parseDescuentaDe(it.descuenta_de),
@@ -1585,9 +1598,12 @@ ${S.tipo === 'DELIVERY' ? `
           op: i.op || '',
           t: i.t || 'COMIDA',
           cat: i.cat || '',
+          promo: !!i.promo,
           a_cocina: i.a_cocina !== false,
-          parte_nuestra: Number(i.parte_nuestra ?? i.p ?? 0),
-          parte_socio: Number(i.parte_socio ?? 0),
+          parte_nuestra: i.ajuste_manual && _U(i.t || 'COMIDA') === 'COMIDA' ? Number(i.p) : i.ajuste_manual && _U(i.t) === 'BEBIDA' ? 0 : Number(i.parte_nuestra ?? i.p ?? 0),
+          parte_socio: i.ajuste_manual && _U(i.t) === 'BEBIDA' ? Number(i.p) : i.ajuste_manual && _U(i.t || 'COMIDA') === 'COMIDA' ? 0 : Number(i.parte_socio ?? 0),
+          parte_nuestra_original: Number(i.parte_nuestra ?? i.p ?? 0),
+          parte_socio_original: Number(i.parte_socio ?? 0),
           suma_puntos: i.suma_puntos !== false,
           descuenta_de: obtenerClavesDescuentoItem(i, D.socioMap),
           unidades: Number(i.unidades || 1) || 1
