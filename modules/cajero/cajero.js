@@ -132,13 +132,13 @@ function imprimirTicketDirecto(pedidoData) {
     <div class="title">BEBECHOFOODCTES</div>
     <div class="info">
       <div class="sucursal">ESTRELLA GUTIERREZ 3320</div>
-      Martes a Miércoles 20 a 00 y Jueves 21 a 01
+      Martes a Jueves de 21 a 01
       <div class="sucursal">CAVADRINKS MAIPU 2775</div>
-      Viernes y Sábados 21 a 01, Domingos 20 a 00
+      Viernes a Domingos 21 a 01
       <div class="cerrado">*** LUNES CERRADO ***</div>
     </div>
     <div class="redes">
-      WAPP: 3794000944<br>
+      WHATSAPP: 3794000944<br>
       IG: @bebechofoodctes y @cava.drinks
     </div>
   </div>
