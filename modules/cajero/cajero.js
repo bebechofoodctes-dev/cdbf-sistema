@@ -1694,7 +1694,7 @@ ${S.tipo === 'DELIVERY' ? `
             }
           }
           if (xp) tx.set(xp.cliRef, xp.payload, {merge:true});
-          tx.set(docRef,{...pedido,stock_descontado:movimientos,stock_restituido:false,
+          tx.set(docRef,{...pedido,...(envio ? {id_envio:envioRef.id} : {}),stock_descontado:movimientos,stock_restituido:false,
             puntos_acreditados: xp ? {id:xp.cliId,cantidad:xp.puntosGanados} : null,
             puntos_restituidos:false});
           if (envio) tx.set(envioRef,{...envio,puntos_envio_acreditados:Boolean(xp)});
