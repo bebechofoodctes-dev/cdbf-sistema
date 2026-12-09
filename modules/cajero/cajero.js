@@ -363,7 +363,7 @@ function resolverNivelPorPuntos(puntos, reglas) {
   return reglas[0] || { nivel: '8 BITS', beneficio: 'segui participando' };
 }
 
-async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items, config, reglas, tandaRef }) {
+async function prepararPuntosCliente(tx, { nombre, telefono, direccion, tipo, items, config, reglas }) {
   const nomNorm = _U(nombre);
   if (!nomNorm || tipo === 'SALON') return null;
 
@@ -383,9 +383,7 @@ async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items
   const topeXP = Number(config.puntos_dobles_tope_xp ?? 800) || 800;
   const esDiaDoble = diasDobles.includes(diaActual());
 
-  return await runTransaction(db, async tx => {
     const snap = await tx.get(cliRef);
-    if (tandaRef) { const t = await tx.get(tandaRef); if (!t.exists() || t.data().estado === 'CANCELADO' || t.data().puntos_acreditados) return null; }
     const prev = snap.exists() ? snap.data() : {
       nombre: nomNorm,
       puntos: 0,
@@ -409,10 +407,7 @@ async function acreditarPuntosCliente({ nombre, telefono, direccion, tipo, items
       direccion: direccion || prev.direccion || '',
       actualizadoEn: new Date().toISOString()
     };
-    tx.set(cliRef, payload, { merge: true });
-    if (tandaRef) tx.update(tandaRef, {puntos_acreditados:{id:cliId,cantidad:puntosGanados}});
-    return { puntosGanados, nuevosPuntos, nivel: payload.nivel, multiplicador };
-  });
+    return { cliRef, cliId, payload, puntosGanados, nuevosPuntos, nivel: payload.nivel, multiplicador };
 }
 
 function obtenerClavesDescuentoItem(item, socioMap = {}) {
@@ -706,7 +701,7 @@ ${lista.map(t => {
         const r = doc(db, 'stock_socio', m.id);
         return {m, r, snap: await tx.get(r)};
       }));
-      const pts = actual.tipo === 'RETIRO' ? actual.puntos_acreditados : null;
+      const pts = !actual.puntos_restituidos ? actual.puntos_acreditados : null;
       const cliRef = pts?.id ? doc(db,'clientes',pts.id) : null;
       const cliSnap = cliRef ? await tx.get(cliRef) : null;
       if (cliRef) {
@@ -1669,8 +1664,9 @@ ${S.tipo === 'DELIVERY' ? `
           hora_creado: ahora
       } : null;
       const boton = $('#env'); boton.disabled = true;
+      let infoPts = null;
       try {
-        await runTransaction(db, async tx => {
+        infoPts = await runTransaction(db, async tx => {
           const porId = new Map();
           for (const [k,cantidad] of Object.entries(demanda)) {
             const id = D.stock[k]?.id;
@@ -1681,6 +1677,10 @@ ${S.tipo === 'DELIVERY' ? `
             const ref = doc(db,'stock_socio',id);
             return {id,cantidad,ref,snap:await tx.get(ref)};
           }));
+          const xp = await prepararPuntosCliente(tx, {
+            nombre: pedido.cliente, telefono: pedido.telefono, direccion: pedido.direccion,
+            tipo: pedido.tipo, items: itemsFormateados, config: D.config, reglas: D.reglas
+          });
           const movimientos = [];
           for (const {id,cantidad,ref,snap} of lecturas) {
             const data = snap.data();
@@ -1693,25 +1693,15 @@ ${S.tipo === 'DELIVERY' ? `
               movimientos.push({id,cantidad:descontado});
             }
           }
-          tx.set(docRef,{...pedido,stock_descontado:movimientos,stock_restituido:false});
-          if (envio) tx.set(envioRef,envio);
+          if (xp) tx.set(xp.cliRef, xp.payload, {merge:true});
+          tx.set(docRef,{...pedido,stock_descontado:movimientos,stock_restituido:false,
+            puntos_acreditados: xp ? {id:xp.cliId,cantidad:xp.puntosGanados} : null,
+            puntos_restituidos:false});
+          if (envio) tx.set(envioRef,{...envio,puntos_envio_acreditados:Boolean(xp)});
+          return xp;
         });
       } catch(e) { if(err) err.textContent = e.message; boton.disabled = false; return; }
 
-
-      let infoPts = null;
-      if (S.tipo !== 'SALON') {
-        try { infoPts = await acreditarPuntosCliente({
-          nombre: val('#nom'),
-          telefono: telDig,
-          direccion: val('#dir'),
-          tipo: S.tipo,
-          items: itemsFormateados,
-          config: D.config,
-          reglas: D.reglas,
-          tandaRef: S.tipo === 'RETIRO' ? docRef : null
-        }); } catch(e) { console.error(e); alert("Pedido registrado, pero no se pudieron acreditar los puntos. No volver a cargarlo."); }
-      }
 
       const vuelto = pg.pagaCon > ef && ef > 0 ? pg.pagaCon - ef : 0;
       resetFormulario();
