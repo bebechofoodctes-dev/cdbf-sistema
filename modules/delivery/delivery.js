@@ -153,7 +153,7 @@ async function inicio(root, identidad) {
             uid: identidad.uid,
             staff_id: identidad.staff_id,
             hora_desactivacion: '',
-            estado: prev.pedido_en_camino ? 'EN_CAMINO' : 'LIBRE',
+            estado: (prev.ids_envios_activos?.length || prev.pedido_en_camino) ? 'EN_CAMINO' : 'LIBRE',
             basico_dia: basicoActual,
             total_a_pagar: basicoActual + montoEnvios
           });
@@ -167,7 +167,8 @@ async function inicio(root, identidad) {
             hora_desactivacion: '',
             estado: 'LIBRE',
             pedido_en_camino: '',
-            id_envio_activo: '',
+            ids_envios_activos: [],
+            id_ultimo_envio: '',
             ultimo_pedido: '',
             basico_dia: basico,
             envios_entregados: 0,
@@ -409,10 +410,11 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           repartidor_uid: identidad.uid,
           hora_tomado: ahora
         });
+        const activos = rjSnap.data().ids_envios_activos ?? [];
         tx.update(rjRef, {
           estado: 'EN_CAMINO',
           pedido_en_camino: e.cliente || e.id_cuenta || idEnvio,
-          id_envio_activo: idEnvio
+          ids_envios_activos: [...activos, idEnvio]
         });
       });
 
@@ -481,8 +483,13 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           });
         }
 
-        if (rjSnap.exists()) {
+        if (!rjSnap.exists()) throw new Error('Jornada de reparto inexistente.');
+        {
           const rj = rjSnap.data();
+          const activos = rj.ids_envios_activos ?? [];
+          if (!activos.includes(idEnvio)) throw new Error('El envío no está registrado en tu jornada.');
+          const restantes = activos.filter(id => id !== idEnvio);
+          const siguiente = enviosDocs.find(x => x.id === restantes[restantes.length - 1]);
           const costoEnv = montoRealEnvio(e);
           const basico = Number(rj.basico_dia ?? 0);
           const envEnt = Number(rj.envios_entregados ?? 0) + 1;
@@ -492,9 +499,10 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           const scMonto = Number(rj.monto_envios_sin_cargo ?? 0) + (esSinCargo ? costoEnv : 0);
 
           tx.update(rjRef, {
-            estado: 'LIBRE',
-            pedido_en_camino: '',
-            id_envio_activo: '',
+            estado: restantes.length ? 'EN_CAMINO' : 'LIBRE',
+            pedido_en_camino: restantes.length ? (siguiente?.cliente || siguiente?.id_cuenta || restantes[restantes.length - 1]) : '',
+            ids_envios_activos: restantes,
+            id_ultimo_envio: idEnvio,
             ultimo_pedido: e.cliente || e.id_cuenta || idEnvio,
             envios_entregados: envEnt,
             monto_envios: montoEnv,
@@ -607,7 +615,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
     $('#no').onclick = cerrar;
     $('#si').onclick = async () => {
       if (!vigente(root, identidad)) return;
-      if (D.pedidos.some(p => p.estado === 'EN_CAMINO')) {
+      if (rjDoc.ids_envios_activos?.length || D.pedidos.some(p => p.estado === 'EN_CAMINO')) {
         cerrar();
         $('#er').textContent = 'Tenés un pedido en camino: entregalo antes de cerrar sesión.';
         return;
