@@ -10,8 +10,7 @@ import {
   setDoc,
   addDoc,
   updateDoc,
-  runTransaction,
-  increment
+  runTransaction
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
 const _U = s => String(s ?? '').trim().toUpperCase();
@@ -35,7 +34,6 @@ const fechaDia = s => {
 };
 const montoRealEnvio = obj => Number(obj?.costo_envio_repartidor ?? obj?.envioBase ?? obj?.costo_envio ?? obj?.envio ?? 0);
 const telDigitos = tel => String(tel || '').replace(/\D/g, '').replace(/^0+/, '');
-const PUNTOS_POR_ENVIO = 30;
 
 // El efectivo pendiente se registra en Cajero al crear el envío.
 function pagoPedido(e, tanda) {
@@ -460,25 +458,15 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
 
         // El inventario se gestiona exclusivamente desde Cajero.
 
-        // Acreditación de puntos por envío (30 pts) al cliente al marcar como ENTREGADO
-        const tel = telDigitos(e.telefono_contacto || tandaData?.telefono || tandaData?.tel || '');
-        const clienteId = e.cliente_id || e.clienteId || tandaData?.cliente_id || tandaData?.clienteId || tel || '';
-        const clienteRef = clienteId ? doc(db, 'clientes', String(clienteId)) : null;
-        const clienteSnap = clienteRef ? await tx.get(clienteRef) : null;
-
+        // Los XP se acreditan exclusivamente desde Cajero.
         const efvoRendir = Number(e.efectivo_a_rendir ?? (tandaData?.metodoPago === 'EFECTIVO' ? tandaData?.total : (tandaData?.metodoPago === 'MIXTO' ? tandaData?.efectivo_monto : 0)) ?? 0);
         const ahora = fmtLocal();
-
-        if (clienteRef && clienteSnap?.exists() && !e.puntos_envio_acreditados) {
-          tx.update(clienteRef, { puntos: increment(PUNTOS_POR_ENVIO) });
-        }
 
         tx.update(envRef, {
           estado_reparto: 'ENTREGADO',
           hora_entregado: ahora,
           efectivo_a_rendir: efvoRendir,
-          estado_rendicion: efvoRendir > 0 ? 'PENDIENTE' : 'NO_APLICA',
-          puntos_envio_acreditados: Boolean(clienteRef && clienteSnap?.exists())
+          estado_rendicion: efvoRendir > 0 ? 'PENDIENTE' : 'NO_APLICA'
         });
 
         if (tandaRef && tandaSnap?.exists()) {
