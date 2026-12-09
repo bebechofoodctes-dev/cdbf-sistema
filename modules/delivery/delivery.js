@@ -167,6 +167,7 @@ async function inicio(root, identidad) {
             hora_desactivacion: '',
             estado: 'LIBRE',
             pedido_en_camino: '',
+            id_envio_activo: '',
             ultimo_pedido: '',
             basico_dia: basico,
             envios_entregados: 0,
@@ -410,7 +411,8 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
         });
         tx.update(rjRef, {
           estado: 'EN_CAMINO',
-          pedido_en_camino: e.cliente || e.id_cuenta || idEnvio
+          pedido_en_camino: e.cliente || e.id_cuenta || idEnvio,
+          id_envio_activo: idEnvio
         });
       });
 
@@ -492,6 +494,7 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           tx.update(rjRef, {
             estado: 'LIBRE',
             pedido_en_camino: '',
+            id_envio_activo: '',
             ultimo_pedido: e.cliente || e.id_cuenta || idEnvio,
             envios_entregados: envEnt,
             monto_envios: montoEnv,
