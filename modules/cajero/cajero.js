@@ -853,37 +853,43 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
       if (!item) return;
       const inputVal = $('#mx').querySelector(`[data-r="${b.dataset.rb}"]`)?.value;
       const monto = Number(inputVal);
-      if (inputVal === '' || isNaN(monto) || monto < 0) {
+      if (inputVal == null || inputVal === '' || !Number.isFinite(monto) || monto < 0) {
         alert('Ingresá un monto válido.');
         return;
       }
-      const esperado = Number(item.monto_esperado ?? item.efectivo_a_rendir ?? item.esperado ?? 0);
-      const diferencia = monto - esperado;
-
-      await updateDoc(doc(db, 'rendiciones', item.id), {
-        estado: 'RENDIDO',
-        monto_ingresado: monto,
-        montoRendido: monto,
-        diferencia,
-        recibido_por: ses.nombre,
-        hora_rendicion: fmtLocal()
-      });
-
-      if (item.id_envio) {
-        try {
-          await updateDoc(doc(db, 'envios', item.id_envio), { estado_rendicion: 'RENDIDO' });
-        } catch {}
-      }
-
-      await addDoc(collection(db, 'eventos'), {
-        fecha_hora: fmtLocal(),
-        id_jornada: ses.j,
-        entidad: 'RENDICION',
-        id_entidad: item.id,
-        a_estado: 'RENDIDO',
-        usuario: ses.nombre,
-        detalle: `diferencia ${diferencia}`
-      });
+      b.disabled = true;
+      try {
+        const diferencia = await runTransaction(db, async tx => {
+          const rr = doc(db, 'rendiciones', item.id);
+          const rs = await tx.get(rr);
+          if (!rs.exists()) throw new Error('Rendición inexistente.');
+          const r = rs.data();
+          if (r.estado !== 'PENDIENTE' || r.id_jornada !== ses.j || !r.id_envio)
+            throw new Error('Rendición no disponible o sin envío vinculado.');
+          const er = doc(db, 'envios', r.id_envio);
+          const es = await tx.get(er);
+          if (!es.exists()) throw new Error('Envío histórico inexistente: requiere revisión.');
+          const e = es.data();
+          const esperado = Number(r.monto_esperado ?? r.efectivo_a_rendir ?? r.esperado ?? 0);
+          if (e.estado_reparto !== 'ENTREGADO' || e.estado_rendicion !== 'PENDIENTE' ||
+              e.id_jornada !== r.id_jornada || e.id_cuenta !== r.id_cuenta ||
+              e.repartidor_uid !== r.repartidor_uid || e.repartidor !== r.repartidor ||
+              !Number.isFinite(esperado) || esperado <= 0 || e.efectivo_a_rendir !== esperado)
+            throw new Error('El envío no coincide con la rendición o ya fue rendido.');
+          const diferencia = monto - esperado;
+          const ahora = fmtLocal();
+          tx.update(rr, { estado: 'RENDIDO', monto_ingresado: monto, montoRendido: monto,
+            diferencia, recibido_por: ses.nombre, hora_rendicion: ahora });
+          tx.update(er, { estado_rendicion: 'RENDIDO', id_rendicion: item.id });
+          tx.set(doc(collection(db, 'eventos')), { fecha_hora: ahora, id_jornada: ses.j,
+            entidad: 'RENDICION', id_entidad: item.id, a_estado: 'RENDIDO',
+            usuario: ses.nombre, detalle: `diferencia ${diferencia}` });
+          return diferencia;
+        });
+      } catch (error) {
+        console.error('Error al confirmar rendición:', error);
+        alert('No se pudo confirmar la rendición: ' + error.message);
+      } finally { b.disabled = false; }
     });
   };
 
