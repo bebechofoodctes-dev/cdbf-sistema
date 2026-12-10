@@ -1,28 +1,90 @@
+
 <!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sistema CDBF - Sistema de Ventas</title>
+
   <link rel="stylesheet" href="styles/main.css" />
-  <style>[hidden] { display: none !important; }</style>
+
+  <meta name="theme-color" content="#151a22">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="apple-touch-icon" href="icons/delivery-192.png">
+
+  <style>
+    [hidden] { display: none !important; }
+  </style>
+
+  <script>
+    function configurarManifest() {
+      let manifest = document.getElementById('delivery-manifest');
+
+      if (location.hash === '#/delivery') {
+        if (!manifest) {
+          manifest = document.createElement('link');
+          manifest.id = 'delivery-manifest';
+          manifest.rel = 'manifest';
+          manifest.href = 'manifests/delivery-web.webmanifest';
+          document.head.appendChild(manifest);
+        }
+      } else {
+        manifest?.remove();
+      }
+    }
+
+    configurarManifest();
+
+    window.addEventListener('hashchange', configurarManifest);
+  </script>
 </head>
+
 <body>
+
   <nav id="main-nav">
     <div class="nav-brand">🍔🍕🍟 Sistema CDBF 🍻🥂🍷</div>
+
     <div class="nav-links">
       <a hidden href="#/cajero" class="nav-link" data-route="cajero">🧾 Cajero</a>
       <a hidden href="#/cocina" class="nav-link" data-route="cocina">👨‍🍳 Cocina</a>
       <a hidden href="#/delivery" class="nav-link" data-route="delivery">🛵 Delivery</a>
       <a hidden href="#/admin" class="nav-link" data-route="admin">📊 Admin</a>
-      <button hidden id="cerrar-sesion" type="button">Cerrar sesión</button>
+
+      <button hidden id="cerrar-sesion" type="button">
+        Cerrar sesión
+      </button>
     </div>
   </nav>
+
   <main id="app-container"></main>
+
+  <!-- Registro del Service Worker -->
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./service-worker.js')
+        .then(registro => {
+          console.log(
+            'Service Worker registrado:',
+            registro.scope
+          );
+        })
+        .catch(error => {
+          console.error(
+            'Error Service Worker:',
+            error
+          );
+        });
+    }
+  </script>
+
+  <!-- Configuración original del sistema -->
   <script type="module">
     const k = new URLSearchParams(location.search).get('k');
+
     if (k) localStorage.setItem('cdbf_k', k);
   </script>
+
   <script type="module" src="app.js"></script>
+
 </body>
 </html>
