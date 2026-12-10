@@ -212,6 +212,7 @@ async function principal(root, identidad, jornadaId) {
 <h1 style="margin:0">Hola ${esc(nombre)}</h1>
 <button class="sec" id="btnHistorialDrawer" style="width:auto;margin:0;padding:.5rem 1rem">📦 Historial</button>
 </div>
+<button hidden class="sec" id="activarPush" type="button">🔔 Activar notificaciones</button><p class="tenue" id="estadoPush" role="status"></p>
 <h2>Pedidos con envío</h2><div id="ped"></div><p class="err" id="er"></p>
 <h2>Mapa</h2><iframe id="mapa" title="Mapa"></iframe>
 <h2 style="margin-top:1rem">Tu jornada</h2><div class="g" id="res"></div>
@@ -233,6 +234,46 @@ async function principal(root, identidad, jornadaId) {
 
   const $ = q => root.querySelector(q);
   const drawer = $('#drawerHistorial');
+  // Web Push: canal independiente de FCM y de las operaciones comerciales.
+  const botonPush = $('#activarPush');
+  const estadoPush = $('#estadoPush');
+  const vapid = 'BM_sMAmdhytQVic4Y5gaJ5hKKehzaRtZL_qjBaOJ10YERz79daNy-F2pN0U-AtQOWZ1HFXbT1hzWRTVEbIGAroY';
+  const workerPush = 'https://bebecho-notificaciones.nestorhjara17.workers.dev/push-subscribe';
+  if (botonPush && estadoPush) {
+    const compatible = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    botonPush.hidden = !compatible;
+    let registroPush = null;
+    if (compatible) {
+      botonPush.disabled = true;
+      navigator.serviceWorker.ready.then(reg => {
+        registroPush = reg;
+        botonPush.disabled = false;
+      }).catch(() => { estadoPush.textContent = 'No se pudo preparar Web Push.'; });
+      botonPush.onclick = async () => {
+        if (!vigente(root, identidad) || !registroPush) return;
+        botonPush.disabled = true;
+        try {
+          const permiso = await Notification.requestPermission();
+          if (permiso !== 'granted') throw new Error('Permiso de notificaciones no concedido.');
+          const base64 = vapid.replace(/-/g, '+').replace(/_/g, '/');
+          const key = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')), c => c.charCodeAt(0));
+          const suscripcion = await registroPush.pushManager.getSubscription() || await registroPush.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+          if (!vigente(root, identidad)) throw new Error('Sesión finalizada.');
+          const token = await auth.currentUser.getIdToken();
+          const respuesta = await fetch(workerPush, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id_jornada: jornadaId, subscription: suscripcion.toJSON() })
+          });
+          if (!respuesta.ok) throw new Error('No se pudo registrar el dispositivo (' + respuesta.status + ').');
+          estadoPush.textContent = 'Dispositivo registrado para notificaciones.';
+        } catch (error) {
+          estadoPush.textContent = error.message || 'No se pudieron activar las notificaciones.';
+        } finally { botonPush.disabled = false; }
+      };
+    }
+  }
+
 
   const renderHistorial = () => {
     const container = $('#historialContainer');
