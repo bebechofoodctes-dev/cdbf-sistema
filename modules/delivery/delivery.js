@@ -512,23 +512,23 @@ ${p.estado === 'EN_CAMINO' ? `<button class="ok" data-e="${esc(p.id)}">Entregado
           });
         }
 
+        // ETAPA 3D: rendicion unica y atomica con la entrega.
+        if (efvoRendir > 0) {
+          tx.set(doc(db, 'rendiciones', idEnvio), {
+            id_jornada: jActual,
+            id_envio: idEnvio,
+            id_cuenta: e.id_cuenta || '',
+            repartidor: nombre,
+            repartidor_uid: identidad.uid,
+            cliente: e.cliente || 'Cliente',
+            monto_esperado: efvoRendir,
+            efectivo_a_rendir: efvoRendir,
+            estado: 'PENDIENTE',
+            hora_creado: ahora
+          });
+        }
         infoEntrega = { e, tanda: tandaData, efvoRendir, ahora };
       });
-
-      if (infoEntrega && infoEntrega.efvoRendir > 0) {
-        await addDoc(collection(db, 'rendiciones'), {
-          id_jornada: jActual,
-          id_envio: idEnvio,
-          id_cuenta: infoEntrega.e.id_cuenta || '',
-          repartidor: nombre,
-          repartidor_uid: identidad.uid,
-          cliente: infoEntrega.e.cliente || 'Cliente',
-          monto_esperado: infoEntrega.efvoRendir,
-          efectivo_a_rendir: infoEntrega.efvoRendir,
-          estado: 'PENDIENTE',
-          hora_creado: infoEntrega.ahora
-        });
-      }
 
       await addDoc(collection(db, 'eventos'), {
         fecha_hora: fmtLocal(),
