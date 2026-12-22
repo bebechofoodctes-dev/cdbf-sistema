@@ -4,6 +4,7 @@ import {
   query,
   where,
   getDocs,
+  getDocsFromServer,
   getDocFromServer,
   onSnapshot,
   doc,
@@ -82,7 +83,23 @@ const CSS2 = `
 .hist-card.cancelada{border-left-color:var(--alerta);background:#261e1a}
 .hist-top{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
 .hist-items{font-size:.88rem;color:var(--tenue);margin:.3rem 0}
-.hist-motivo{font-size:.84rem;color:var(--alerta);margin-top:.3rem}`;
+.hist-motivo{font-size:.84rem;color:var(--alerta);margin-top:.3rem}
+.cj .mesa-acciones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.4rem}
+.cj .mesa-acciones button{padding:.55rem .25rem;font-size:.85rem;min-width:0;overflow-wrap:anywhere}
+.cj .mesa-acciones button[data-ms]{background:var(--exito);color:#06121d}
+.cj .mesa-dialog{color:var(--txt);background:var(--card);border:1px solid #34404f;border-radius:14px;width:min(38rem,calc(100vw - 2rem));max-height:85vh;padding:1.15rem;box-sizing:border-box;overflow:auto}
+.cj .mesa-dialog input{box-sizing:border-box;margin:.3rem 0}
+.cj .mesa-dialog::backdrop{background:rgba(7,11,17,.72)}
+.cj .mesa-dialog h2{margin:0 0 .6rem;color:var(--acento)}
+.cj .mesa-dialog .mesa-grupo{background:#151a22;border:1px solid #34404f;border-radius:9px;padding:.65rem;margin:.55rem 0}
+.cj .mesa-dialog .mesa-fila{display:flex;justify-content:space-between;align-items:flex-start;gap:.6rem}
+.cj .mesa-dialog .mesa-item{padding:.35rem 0;border-bottom:1px solid #34404f;font-size:.9rem}
+.cj .mesa-dialog .mesa-item small{display:block;color:var(--tenue);overflow-wrap:anywhere}
+.cj .mesa-dialog .mesa-pie{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.8rem}
+.cj .mesa-dialog .mesa-pie button{flex:1 1 9rem}
+.cj .mesa-dialog button:disabled,.cj #env:disabled{opacity:.55;cursor:not-allowed}
+.cj .edicion-mesa{background:#151a22;border:1px solid var(--alerta);border-radius:8px;padding:.6rem;margin:.55rem 0}
+.cj .edicion-mesa button{margin-top:.4rem;padding:.45rem}`;
 
 function imprimirTicketDirecto(pedidoData) {
   if (!pedidoData) return;
@@ -147,6 +164,7 @@ function imprimirTicketDirecto(pedidoData) {
     <div><b>SEÑOR(ES):</b> ${cliente}</div>
     <div><b>NIVEL DE CLIENTE:</b> ${nivel}</div>
     <div><b>DIRECCIÓN:</b> ${direccion}</div>
+    ${pedidoData.cuenta_mesa_pendiente ? '<div><b>CUENTA DE MESA — PENDIENTE DE COBRO</b></div>' : ''}
   </div>
 
   <table>
@@ -600,7 +618,7 @@ async function panel(root, ses) {
 </div>`;
 
   const el = root.querySelector('#carga'), mon = { mesas: [] }, $ = q => root.querySelector(q);
-  let ctl = { mesas() {}, cobrarMesa() {}, cargarParaModificar() {} };
+  let ctl = { mesas() {}, cobrarMesa() {}, cargarParaModificar() {}, editarTandaMesa() {}, puedeCambiarCarga() { return false; } };
   let D = { clientes: [], catalogo: [], socioMap: {}, stock: {}, cats: ['BURGERS', 'PIZZAS'], reglas: [], tarifas_envio: [], config: {}, bloqStock: true, dia: diaActual() };
 
   try {
@@ -767,6 +785,8 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
         alert('Este pedido ya fue finalizado o cobrado y no se puede modificar.');
         return;
       }
+      if (tanda.tipo === 'SALON') { ctl.editarTandaMesa(tanda.rawDoc || tanda); return; }
+      if (!ctl.puedeCambiarCarga()) return;
       if (tanda.tipo === 'RETIRO' && !confirm('El retiro ya figura cobrado. Confirmá que devolviste el importe original al cliente antes de cargar el pedido corregido. Revisá también sus puntos.')) return;
       try { await devolverStockTanda(tanda, tanda.tipo === 'RETIRO' ? {estado:'CANCELADO', estado_cocina:'CANCELADA', cobrada:false, motivo_cancelacion:'Reemplazo por modificación', canceladoPor:ses.nombre, canceladoEn:fmtLocal()} : {}, tanda.tipo !== 'RETIRO'); } catch(e) { alert(e.message); return; }
       await eliminarEnvioAsociado(tanda.id, tanda.cuenta);
@@ -1053,8 +1073,30 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
 function carga(el, D, ses, mon) {
   const S = { tipo: 'SALON', items: {}, manual: false, filtro: '' }, $ = q => el.querySelector(q), val = q => ($(q)?.value || '').trim();
   const NOMBRES = { SALON: 'Salón', RETIRO: 'Retiro', DELIVERY: 'Delivery' };
+  let edicionMesa = null, guardandoPedido = false, cobrandoMesa = false;
+  const esTandaAbierta = t => t.tipo === 'SALON' && !t.cobrada && _U(t.estado) !== 'CANCELADO' && _U(t.estado_cocina) !== 'CANCELADA';
+  const editableMesa = t => esTandaAbierta(t) && _U(t.estado) !== 'ENTREGADO'
+    && !(t.a_cocina !== false && (_U(t.estado) === 'LISTA' || _U(t.estado_cocina) === 'LISTA'));
+  const serializar = x => JSON.stringify(x, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+  const firmaEdicion = t => serializar({
+    mesa: String(t.mesa || '').trim(), jornada: t.id_jornada, cuenta: t.cuenta,
+    tipo: t.tipo, cobrada: !!t.cobrada, estado: t.estado, estado_cocina: t.estado_cocina || '',
+    items: t.items || [], total: t.total, stock: t.stock_descontado ?? null,
+    stock_restituido: !!t.stock_restituido, puntos: t.puntos_acreditados ?? null
+  });
+  const firmaCobro = tandas => serializar(tandas.map(t => ({
+    id: t.id, cuenta: t.cuenta, total: Number(t.total), items: t.items || []
+  })).sort((a, b) => a.id.localeCompare(b.id)));
+  const puedeCambiarCarga = () => {
+    if (guardandoPedido || cobrandoMesa) { alert('Esperá a que termine la operación actual.'); return false; }
+    if (edicionMesa) { alert('Guardá o cancelá la modificación de la tanda primero.'); return false; }
+    return true;
+  };
 
   const resetFormulario = () => {
+    edicionMesa = null;
+    actualizarEdicionMesa();
     S.items = {};
     if ($('#q')) $('#q').value = '';
     if ($('#res')) $('#res').innerHTML = '';
@@ -1073,6 +1115,7 @@ function carga(el, D, ses, mon) {
 
   el.innerHTML = `<h2>Carga de pedidos</h2><div class="tp">${Object.keys(NOMBRES).map(t => `<button type="button" data-t="${t}">${NOMBRES[t]}</button>`).join('')}</div>
 <div id="tarjetaCliente"></div>
+<div id="edicionMesa" hidden></div>
 <div class="fl" id="dat"></div>
 <label class="chk-manual"><input type="checkbox" id="chkManual"> Ingreso manual de producto</label>
 <div id="boxManual" class="box-manual" style="display:none">
@@ -1279,7 +1322,28 @@ ${S.tipo === 'DELIVERY' ? `
   };
 
   const tipo = t => { S.tipo = t; el.querySelectorAll('[data-t]').forEach(b => b.className = b.dataset.t === t ? 'on' : 'sec'); datos(); };
-  el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => tipo(b.dataset.t));
+  el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
+    if (puedeCambiarCarga()) tipo(b.dataset.t);
+  });
+  const actualizarEdicionMesa = () => {
+    const aviso = $('#edicionMesa');
+    if (!aviso) return;
+    aviso.hidden = !edicionMesa;
+    aviso.className = edicionMesa ? 'edicion-mesa' : '';
+    aviso.innerHTML = edicionMesa
+      ? `<b>Modificando tanda ${esc(edicionMesa.cuenta || '')} · Mesa ${esc(edicionMesa.mesa)}</b><br><small>La tanda original sigue registrada hasta guardar los cambios.</small><button type="button" class="sec" id="cancelarEdicionMesa">Cancelar modificación</button>`
+      : '';
+    el.querySelectorAll('[data-t]').forEach(b => b.disabled = !!edicionMesa);
+    if ($('#mesa')) $('#mesa').readOnly = !!edicionMesa;
+    if ($('#env')) $('#env').textContent = edicionMesa ? 'GUARDAR MODIFICACIÓN' : 'CARGAR PEDIDO';
+    if (edicionMesa) $('#cancelarEdicionMesa').onclick = () => {
+      if (guardandoPedido) return;
+      const mesa = edicionMesa.mesa;
+      resetFormulario();
+      if ($('#mesa')) $('#mesa').value = mesa;
+      if ($('#er')) { $('#er').className = 'ok'; $('#er').textContent = 'Modificación cancelada. La tanda original no cambió.'; }
+    };
+  };
 
   if ($('#chkManual')) {
     $('#chkManual').onchange = (e) => {
@@ -1318,57 +1382,176 @@ ${S.tipo === 'DELIVERY' ? `
     };
   }
 
-  let ms = '';
-  const mesas = forzar => {
-    const rootEl = el.closest('.cj') || document;
-    const box = rootEl.querySelector('#mm'), k = S.tipo + JSON.stringify(mon.mesas); if (!box || (!forzar && k === ms)) return; ms = k;
-    box.innerHTML = (mon.mesas && mon.mesas.length) ? mon.mesas.map(m => `
-<div class="mi" style="border-color:var(--acento);margin-bottom:.6rem;display:flex;flex-direction:column;gap:.4rem">
-<div style="display:flex;justify-content:space-between"><b>Mesa ${esc(m.mesa)}</b><span>${pesos(m.total)}</span></div>
-<div style="display:flex;gap:.4rem">
-<button type="button" class="sec" data-tanda="${esc(m.mesa)}" style="padding:.4rem"> + Tanda</button>
-<button type="button" data-ms="${esc(m.mesa)}" data-tot="${m.total}" style="padding:.4rem">Cobrar Mesa</button>
-</div>
-</div>`).join('') : '<p style="color:var(--tenue)">No hay mesas abiertas.</p>';
-
-    box.querySelectorAll('[data-ms]').forEach(b => b.onclick = () => cobrarMesa(b.dataset.ms, +b.dataset.tot));
-    box.querySelectorAll('[data-tanda]').forEach(b => b.onclick = () => {
-      tipo('SALON');
-      if ($('#mesa')) $('#mesa').value = b.dataset.tanda;
-      alert(`Mesa ${b.dataset.tanda} seleccionada. Agregá los nuevos productos y hacé clic en CARGAR PEDIDO.`);
+  // Diálogo fuera de #mm: los snapshots no borran la pantalla de cobro.
+  const dialogoMesa = document.createElement('dialog');
+  dialogoMesa.className = 'mesa-dialog';
+  dialogoMesa.setAttribute('aria-label', 'Mesa');
+  (el.closest('.cj') || el).appendChild(dialogoMesa);
+  let modoMesa = '', mesaDialogo = '';
+  const mesaActual = mesa => mon.mesas.find(m => m.mesa === String(mesa));
+  const cerrarDialogoMesa = () => {
+    if (cobrandoMesa) return;
+    modoMesa = ''; mesaDialogo = '';
+    dialogoMesa.close();
+  };
+  dialogoMesa.addEventListener('cancel', e => { e.preventDefault(); cerrarDialogoMesa(); });
+  const abrirDialogoMesa = (modo, mesa) => {
+    modoMesa = modo; mesaDialogo = String(mesa);
+    if (!dialogoMesa.open) dialogoMesa.showModal();
+  };
+  const etiquetasMesa = { RECIBIDA: 'En espera', EN_PREPARACION: 'Preparando', LISTA: 'Listo', ENTREGADO: 'Entregado' };
+  const itemsMesa = t => (t.items || []).map(i => {
+    const c = Number(i.c ?? i.cant ?? 1), p = Number(i.p ?? i.precio ?? 0);
+    return { ...i, c, p, total_linea: Number(i.total_linea ?? c * p) };
+  });
+  const ticketMesa = mesa => {
+    const m = mesaActual(mesa);
+    if (!m?.tandas.length) { alert('La mesa ya no tiene cuenta abierta.'); return; }
+    const items = m.tandas.flatMap(itemsMesa);
+    const sum = f => m.tandas.reduce((acc, t) => acc + f(t), 0);
+    const subtotal = sum(t => Number(t.subtotal ?? itemsMesa(t).reduce((a, i) => a + i.p * i.c, 0)));
+    const total = sum(t => Number(t.total || 0));
+    imprimirTicketDirecto({
+      tipo: 'SALON', mesa, cliente: 'Mesa ' + mesa, direccion: 'Mesa ' + mesa,
+      cuenta_mesa_pendiente: true, items, subtotal, total,
+      envio: 0, puntos_estimados: 0,
+      total_descuento: sum(t => Number(t.total_descuento ?? 0)),
+      ahorro: sum(t => Number(t.ahorro ?? t.total_descuento ?? 0)),
+      ajuste_redondeo: Math.round((total - items.reduce((a, i) => a + i.total_linea, 0)) * 100) / 100
     });
   };
 
-  const cobrarMesa = (mesa, total) => {
-    tipo('SALON');
-    if ($('#mesa')) $('#mesa').value = mesa;
+  const agregarTandaMesa = mesa => {
+    if (!puedeCambiarCarga()) return;
+    const mismaMesa = S.tipo === 'SALON' && val('#mesa') === String(mesa);
+    if (Object.keys(S.items).length && !mismaMesa) {
+      alert('Tenés productos sin registrar. Cargá o vaciá ese pedido antes de cambiar de mesa.'); return;
+    }
+    if (!mismaMesa) { tipo('SALON'); $('#mesa').value = mesa; }
+    cerrarDialogoMesa();
+    if ($('#er')) { $('#er').className = 'ok'; $('#er').textContent = `Mesa ${mesa} seleccionada. Agregá los nuevos productos y cargá el pedido.`; }
+    $('#q')?.focus();
+  };
+  const editarTandaMesa = tanda => {
+    if (!puedeCambiarCarga()) return;
+    if (Object.keys(S.items).length) { alert('Tenés un pedido sin registrar. Cargalo o vacialo antes de modificar una tanda.'); return; }
+    const actual = mesaActual(String(tanda?.mesa || '').trim())?.tandas.find(t => t.id === tanda?.id);
+    if (!actual || !editableMesa(actual)) { alert('Esta tanda ya no se puede modificar. Podés agregar una tanda nueva.'); return; }
+    cerrarDialogoMesa();
+    cargarParaModificar(actual);
+    edicionMesa = { id: actual.id, cuenta: actual.cuenta, mesa: String(actual.mesa).trim(), estado: actual.estado || '', firma: firmaEdicion(actual) };
+    actualizarEdicionMesa();
+    if ($('#er')) { $('#er').className = 'ok'; $('#er').textContent = 'Editá los productos y guardá la modificación. La tanda original aún no cambió.'; }
+    $('#q')?.focus();
+  };
+
+  const renderDetalleMesa = (mesa, modificando) => {
+    const m = mesaActual(mesa);
+    abrirDialogoMesa(modificando ? 'modificar' : 'visualizar', mesa);
+    const tandas = [...(m?.tandas || [])].sort((a,b) => String(a.hora_envio || a.fecha || '').localeCompare(String(b.hora_envio || b.fecha || '')));
+    const detalle = tandas.map((t, idx) => `
+      <div class="mesa-grupo">
+        <div class="mesa-fila"><b>Tanda ${idx + 1}${t.cuenta ? ' · ' + esc(t.cuenta) : ''}</b><small>${esc(t.a_cocina === false ? 'Sin cocina' : etiquetasMesa[t.estado] || t.estado || '')}</small></div>
+        ${itemsMesa(t).map(i => `<div class="mesa-item mesa-fila">
+          <div><b>${esc(i.c)} × ${esc(i.n || i.nombre || 'Producto')}</b>${i.op ? '<small>' + esc(i.op) + '</small>' : ''}${i.o ? '<small>' + esc(i.o) + '</small>' : ''}${i.ajuste_manual ? '<small>Ajuste manual de precio</small>' : ''}</div>
+          <span style="text-align:right">${pesos(i.total_linea)}${i.c > 1 ? '<small>' + pesos(i.p) + ' c/u</small>' : ''}</span>
+        </div>`).join('')}
+        <div class="mesa-fila" style="margin-top:.45rem"><b>Total tanda</b><b>${pesos(t.total)}</b></div>
+        ${modificando ? (editableMesa(t) ? `<button type="button" class="sec" data-editar-tanda="${esc(t.id)}" style="padding:.4rem;margin-top:.45rem">Modificar tanda</button>` : '<small>La tanda ya fue finalizada; podés agregar una nueva.</small>') : ''}
+      </div>`).join('');
+    dialogoMesa.innerHTML = `<h2>${modificando ? 'Modificar mesa' : 'Visualizar mesa'} ${esc(mesa)}</h2>
+      ${detalle || '<p>Esta mesa ya no tiene cuenta abierta.</p>'}
+      <div class="tot"><span>Total mesa</span><b>${pesos(m?.total || 0)}</b></div>
+      <div class="mesa-pie">
+        ${modificando && m?.tandas.length ? '<button type="button" class="sec" id="mesaAgregarTanda">+ Agregar tanda</button><button type="button" class="sec" id="mesaImprimir">Generar ticket</button>' : ''}
+        <button type="button" class="sec" id="mesaVolver">Volver</button>
+      </div>`;
+    dialogoMesa.querySelector('#mesaVolver').onclick = cerrarDialogoMesa;
+    const agregar = dialogoMesa.querySelector('#mesaAgregarTanda');
+    if (agregar) agregar.onclick = () => agregarTandaMesa(mesa);
+    const imprimir = dialogoMesa.querySelector('#mesaImprimir');
+    if (imprimir) imprimir.onclick = () => ticketMesa(mesa);
+    dialogoMesa.querySelectorAll('[data-editar-tanda]').forEach(b => b.onclick = () => {
+      const t = mesaActual(mesa)?.tandas.find(x => x.id === b.dataset.editarTanda);
+      if (t) editarTandaMesa(t);
+    });
+  };
+
+  let ms = '';
+  const mesas = forzar => {
     const rootEl = el.closest('.cj') || document;
-    const cm = rootEl.querySelector('#mm');
-    cm.innerHTML = `<div class="mi" style="border-color:var(--exito)"><h2>Cobrando mesa ${esc(mesa)}: ${pesos(total)}</h2></div><div id="pg"></div><p class="err" id="ec"></p><button type="button" id="okc">Confirmar cobro</button>`;
-    const leer = pagoUI(cm.querySelector('#pg'));
-    cm.querySelector('#okc').onclick = async () => {
-      const pg = leer(), e = cm.querySelector('#ec');
+    const box = rootEl.querySelector('#mm'), k = S.tipo + JSON.stringify(mon.mesas);
+    if (!box || (!forzar && k === ms)) return;
+    ms = k;
+    box.innerHTML = mon.mesas.length ? mon.mesas.map(m => `
+<div class="mi" style="border-color:var(--acento);margin-bottom:.6rem;display:flex;flex-direction:column;gap:.4rem">
+<div style="display:flex;justify-content:space-between"><b>Mesa ${esc(m.mesa)}</b><span>${pesos(m.total)}</span></div>
+<div class="mesa-acciones">
+<button type="button" class="sec" data-ver-mesa="${esc(m.mesa)}">Visualizar</button>
+<button type="button" class="sec" data-tanda="${esc(m.mesa)}">Modificar</button>
+<button type="button" data-ms="${esc(m.mesa)}">Cobrar Mesa</button>
+</div></div>`).join('') : '<p style="color:var(--tenue)">No hay mesas abiertas.</p>';
+    box.querySelectorAll('[data-ms]').forEach(b => b.onclick = () => cobrarMesa(b.dataset.ms));
+    box.querySelectorAll('[data-ver-mesa]').forEach(b => b.onclick = () => renderDetalleMesa(b.dataset.verMesa, false));
+    box.querySelectorAll('[data-tanda]').forEach(b => b.onclick = () => renderDetalleMesa(b.dataset.tanda, true));
+    if (dialogoMesa.open && (modoMesa === 'visualizar' || modoMesa === 'modificar')) renderDetalleMesa(mesaDialogo, modoMesa === 'modificar');
+  };
+
+  const cobrarMesa = mesa => {
+    if (guardandoPedido || cobrandoMesa) return;
+    if (edicionMesa?.mesa === String(mesa) || (S.tipo === 'SALON' && val('#mesa') === String(mesa) && Object.keys(S.items).length)) {
+      alert('Hay productos o cambios pendientes en esta mesa. Guardalos o cancelalos antes de cobrar.'); return;
+    }
+    const cuenta = mesaActual(mesa);
+    if (!cuenta?.tandas.length) return alert('La mesa ya no tiene cuenta abierta.');
+    const total = Number(cuenta.total), firmaInicial = firmaCobro(cuenta.tandas);
+    if (!Number.isFinite(total) || total < 0) return alert('El total de la mesa no es válido.');
+    abrirDialogoMesa('cobrar', mesa);
+    dialogoMesa.innerHTML = `<h2>Cobrar mesa ${esc(mesa)}</h2><div class="tot"><span>Total a cobrar</span><b>${pesos(total)}</b></div><div id="pg"></div><p class="err" id="ec"></p><div class="mesa-pie"><button type="button" class="sec" id="mesaCancelarCobro">Volver / Cancelar cobro</button><button type="button" id="okc" style="background:var(--exito)">Confirmar cobro</button></div>`;
+    const leer = pagoUI(dialogoMesa.querySelector('#pg'));
+    const cancelar = dialogoMesa.querySelector('#mesaCancelarCobro'), confirmar = dialogoMesa.querySelector('#okc');
+    cancelar.onclick = cerrarDialogoMesa;
+    confirmar.onclick = async () => {
+      if (cobrandoMesa) return;
+      const pg = leer(), e = dialogoMesa.querySelector('#ec');
       if (!pg.metodo) { e.textContent = 'Elegí el método de pago.'; return; }
-      const snap = await getDocs(query(collection(db, 'tandas'), where('id_jornada', '==', ses.j), where('tipo', '==', 'SALON'), where('mesa', '==', String(mesa))));
-      const abiertas = snap.docs.filter(d => !d.data().cobrada && d.data().estado !== 'CANCELADO');
-      if (!abiertas.length) { e.textContent = 'Esa mesa ya no tiene cuenta abierta.'; return; }
-
-      const ef = pg.metodo === 'EFECTIVO' ? total : pg.metodo === 'MIXTO' ? Math.min(Math.max(Number(pg.efectivo) || 0, 0), total) : 0;
-      const tr = total - ef;
-      const ahora = fmtLocal();
-
-      await Promise.all(abiertas.map((d, idx) => updateDoc(doc(db, 'tandas', d.id), {
-        cobrada: true,
-        metodoPago: pg.metodo,
-        efectivo_monto: idx === 0 ? ef : 0,
-        transferencia_monto: idx === 0 ? tr : 0,
-        cobradoPor: ses.nombre,
-        cobradoEn: ahora
-      })));
-
-      const vuelto = pg.pagaCon > ef && ef > 0 ? pg.pagaCon - ef : 0;
-      cm.innerHTML = `<p class="ok">Mesa ${esc(mesa)} cobrada.${vuelto ? ' Vuelto: ' + pesos(vuelto) : ''}</p>`;
-      ms = '';
+      if (pg.metodo === 'MIXTO' && (!Number.isFinite(pg.efectivo) || pg.efectivo < 0 || pg.efectivo > total)) {
+        e.textContent = 'El efectivo debe estar entre cero y el total de la mesa.'; return;
+      }
+      const ef = pg.metodo === 'EFECTIVO' ? total : pg.metodo === 'MIXTO' ? pg.efectivo : 0, tr = total - ef;
+      if (pg.pagaCon !== 0 && (pg.pagaCon < ef || !Number.isFinite(pg.pagaCon))) {
+        e.textContent = 'El monto recibido es menor que el efectivo a cobrar o no es válido.'; return;
+      }
+      cobrandoMesa = true;
+      const controles = [...dialogoMesa.querySelectorAll('button, input')];
+      controles.forEach(x => x.disabled = true);
+      e.textContent = 'Confirmando cobro…';
+      try {
+        const snap = await getDocsFromServer(query(collection(db, 'tandas'), where('id_jornada', '==', ses.j), where('tipo', '==', 'SALON')));
+        const abiertas = snap.docs.map(d => ({ ...d.data(), id: d.id })).filter(t => esTandaAbierta(t) && String(t.mesa || '').trim() === String(mesa));
+        if (!abiertas.length || firmaCobro(abiertas) !== firmaInicial) throw new Error('La cuenta cambió. Volvé y revisá el total antes de cobrar.');
+        const ahora = fmtLocal();
+        await runTransaction(db, async tx => {
+          const refs = abiertas.map(t => doc(db, 'tandas', t.id));
+          const [jornada, ...lecturas] = await Promise.all([tx.get(doc(db, 'jornadas', ses.j)), ...refs.map(ref => tx.get(ref))]);
+          if (!jornada.exists() || jornada.data().estado !== 'ABIERTA') throw new Error('La jornada ya no está abierta.');
+          const actuales = lecturas.map(d => d.exists() ? { ...d.data(), id: d.id } : null);
+          if (actuales.some(t => !t || !esTandaAbierta(t) || t.id_jornada !== ses.j || String(t.mesa || '').trim() !== String(mesa))
+            || firmaCobro(actuales) !== firmaInicial) throw new Error('La cuenta cambió. Volvé y revisala antes de cobrar.');
+          refs.forEach((ref, idx) => tx.update(ref, {
+            cobrada: true, metodoPago: pg.metodo, efectivo_monto: idx === 0 ? ef : 0,
+            transferencia_monto: idx === 0 ? tr : 0, cobradoPor: ses.nombre, cobradoEn: ahora
+          }));
+        });
+        const vuelto = pg.pagaCon > ef && ef > 0 ? pg.pagaCon - ef : 0;
+        modoMesa = 'cobrada';
+        dialogoMesa.innerHTML = `<h2>Mesa ${esc(mesa)} cobrada</h2><p class="ok">Cobro registrado correctamente.${vuelto ? ' Vuelto: ' + pesos(vuelto) : ''}</p><button type="button" class="sec" id="mesaVolver">Volver a mesas</button>`;
+        dialogoMesa.querySelector('#mesaVolver').onclick = cerrarDialogoMesa;
+        ms = ''; mesas(true);
+      } catch(eCobro) {
+        e.textContent = 'No se pudo cobrar: ' + (eCobro.message || 'Reintentá.');
+        controles.forEach(x => x.disabled = false);
+      } finally { cobrandoMesa = false; }
     };
   };
 
@@ -1488,7 +1671,7 @@ ${S.tipo === 'DELIVERY' ? `
     (tandaOrig.items || []).forEach((it, idx) => {
       const nProd = String(it.n || it.nombre || `Item ${idx + 1}`).trim();
       const opProd = String(it.op || '').trim();
-      const key = opProd ? `${nProd}_${opProd}` : `${nProd}_${idx}`;
+      const key = tTipo === 'SALON' ? `MESA_EDIT_${idx}` : opProd ? `${nProd}_${opProd}` : `${nProd}_${idx}`;
       const precioActual = Number(it.p ?? it.precio ?? 0);
       const precioOrig = Number(it.precio_original ?? it.precioOriginal ?? precioActual);
       S.items[key] = {
@@ -1498,7 +1681,9 @@ ${S.tipo === 'DELIVERY' ? `
         precioOriginal: precioOrig,
         ajuste_manual: Boolean(it.ajuste_manual || precioActual !== precioOrig),
         c: Number(it.c || it.cant || 1),
-        o: String(it.o || '').trim(),
+        o: tTipo === 'SALON'
+          ? String(it.o || '').split(' - ').filter(nota => nota !== 'Ajuste manual de precio' && (!opProd || nota !== 'Bebida: ' + opProd)).join(' - ').trim()
+          : String(it.o || '').trim(),
         op: opProd,
         cat: it.cat || 'GENERAL',
         promo: it.promo ?? D.catalogo.find(p => _U(p.n) === _U(nProd))?.promo ?? false,
@@ -1540,7 +1725,10 @@ ${S.tipo === 'DELIVERY' ? `
 
   if ($('#env')) {
     $('#env').onclick = async () => {
+      if (guardandoPedido || cobrandoMesa) return;
       const err = $('#er'); if (err) { err.className = 'err'; err.textContent = ''; }
+      const editando = edicionMesa;
+      if (editando && (S.tipo !== 'SALON' || val('#mesa') !== editando.mesa)) { if(err) err.textContent = 'La mesa de la tanda no puede cambiarse.'; return; }
       const itemsArr = Object.values(S.items);
       if (!itemsArr.length) { if (err) err.textContent = 'Agregá al menos un producto.'; return; }
       if (S.tipo === 'SALON' && !val('#mesa')) { if (err) err.textContent = 'Completá la mesa o el nombre del cliente.'; return; }
@@ -1568,7 +1756,7 @@ ${S.tipo === 'DELIVERY' ? `
           }
         });
       });
-      if (D.bloqStock) {
+      if (D.bloqStock && !editando) {
         for (const k of Object.keys(demanda)) {
           const st = D.stock[k];
           if (st && st.stock < demanda[k]) {
@@ -1670,6 +1858,9 @@ ${S.tipo === 'DELIVERY' ? `
           hora_creado: ahora
       } : null;
       const boton = $('#env'); boton.disabled = true;
+      guardandoPedido = true;
+      const controlesEdicion = editando ? [...el.querySelectorAll('button, input')].map(x => [x, x.disabled]) : [];
+      controlesEdicion.forEach(([x]) => x.disabled = true);
       let infoPts = null;
       try {
         infoPts = await runTransaction(db, async tx => {
@@ -1678,6 +1869,24 @@ ${S.tipo === 'DELIVERY' ? `
             const id = D.stock[k]?.id;
             if (!id) throw new Error('Producto sin inventario asociado: ' + k);
             porId.set(id,(porId.get(id)||0)+cantidad);
+          }
+          // Para salón, conservar el original hasta que el reemplazo y el stock se guarden juntos.
+          const originalRef = editando ? doc(db, 'tandas', editando.id) : null;
+          const restitucion = new Map();
+          if (originalRef) {
+            const [jornada, anterior] = await Promise.all([tx.get(doc(db, 'jornadas', ses.j)), tx.get(originalRef)]);
+            if (!jornada.exists() || jornada.data().estado !== 'ABIERTA') throw new Error('La jornada ya no está abierta.');
+            const original = anterior.data();
+            if (!anterior.exists() || !editableMesa(original) || firmaEdicion(original) !== editando.firma)
+              throw new Error('La tanda cambió o fue finalizada. Cancelá la modificación y volvé a revisar la mesa.');
+            if (original.puntos_acreditados || original.stock_restituido) throw new Error('La tanda necesita revisión de puntos o stock antes de modificarla.');
+            if (!Array.isArray(original.stock_descontado) && (original.items || []).some(i => obtenerClavesDescuentoItem(i, D.socioMap).length))
+              throw new Error('Tanda anterior sin registro exacto de stock. Revisá el inventario.');
+            for (const m of original.stock_descontado || []) {
+              if (!m.id || !Number.isFinite(m.cantidad) || m.cantidad <= 0) throw new Error('Registro de stock inválido.');
+              restitucion.set(m.id, (restitucion.get(m.id) || 0) + m.cantidad);
+              if (!porId.has(m.id)) porId.set(m.id, 0);
+            }
           }
           const lecturas = await Promise.all([...porId].map(async ([id,cantidad]) => {
             const ref = doc(db,'stock_socio',id);
@@ -1690,24 +1899,39 @@ ${S.tipo === 'DELIVERY' ? `
           const movimientos = [];
           for (const {id,cantidad,ref,snap} of lecturas) {
             const data = snap.data();
-            if (!snap.exists() || data.stock == null || data.stock === '' || !Number.isFinite(Number(data.stock)) || !Number.isFinite(cantidad) || cantidad <= 0) throw new Error('Inventario inválido: ' + id);
+            if (!snap.exists() || data.stock == null || data.stock === '' || !Number.isFinite(Number(data.stock)) || !Number.isFinite(cantidad) || cantidad < 0 || (!editando && cantidad === 0)) throw new Error('Inventario inválido: ' + id);
             const anterior = Number(data.stock);
-            if (D.bloqStock && anterior < cantidad) throw new Error('Sin stock suficiente de ' + (data.producto || id));
-            const descontado = Math.min(Math.max(0,anterior),cantidad);
-            if (descontado > 0) {
-              registrarMovimiento(tx,ref,data,-descontado,anterior-descontado,'VENTA',cuentaId,ses.nombre);
-              movimientos.push({id,cantidad:descontado});
-            }
+            const devuelto = restitucion.get(id) || 0;
+            const disponible = anterior + devuelto;
+            if (D.bloqStock && cantidad > 0 && disponible < cantidad) throw new Error('Sin stock suficiente de ' + (data.producto || id));
+            const descontado = Math.min(Math.max(0,disponible),cantidad);
+            const delta = devuelto - descontado;
+            if (delta !== 0) registrarMovimiento(tx,ref,data,delta,anterior+delta,delta > 0 ? 'DEVOLUCION' : 'VENTA',delta > 0 ? (editando?.cuenta || cuentaId) : cuentaId,ses.nombre);
+            if (descontado > 0) movimientos.push({id,cantidad:descontado});
           }
           if (xp) tx.set(xp.cliRef, xp.payload, {merge:true});
           tx.set(docRef,{...pedido,...(envio ? {id_envio:envioRef.id} : {}),stock_descontado:movimientos,stock_restituido:false,
             puntos_acreditados: xp ? {id:xp.cliId,cantidad:xp.puntosGanados} : null,
             puntos_restituidos:false});
           if (envio) tx.set(envioRef,{...envio,puntos_envio_acreditados:Boolean(xp)});
+          if (originalRef) {
+            tx.delete(originalRef);
+            tx.set(doc(collection(db, 'eventos')), {
+              fecha_hora: ahora, id_jornada: ses.j, entidad: 'TANDA', id_entidad: editando.id,
+              de_estado: editando.estado, a_estado: pedido.estado, usuario: ses.nombre,
+              detalle: 'Tanda de salón reemplazada por ' + cuentaId
+            });
+          }
           return xp;
         });
-      } catch(e) { if(err) err.textContent = e.message; boton.disabled = false; return; }
-
+      } catch(e) {
+        if(err) err.textContent = e.message || 'No se pudo guardar el pedido.';
+        return;
+      } finally {
+        guardandoPedido = false;
+        controlesEdicion.forEach(([x, disabled]) => x.disabled = disabled);
+        boton.disabled = false;
+      }
 
       const vuelto = pg.pagaCon > ef && ef > 0 ? pg.pagaCon - ef : 0;
       resetFormulario();
@@ -1723,7 +1947,7 @@ ${S.tipo === 'DELIVERY' ? `
   }
 
   tipo('SALON'); lineas();
-  return { mesas, cobrarMesa, cargarParaModificar };
+  return { mesas, cobrarMesa, cargarParaModificar, editarTandaMesa, puedeCambiarCarga };
 }
 
 async function cierre(root, ses) {
