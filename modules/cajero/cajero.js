@@ -65,9 +65,8 @@ const CSS2 = `
 .btn-lapiz{width:auto!important;padding:.25rem .45rem!important;font-size:.85rem;background:#2d3846!important;color:var(--alerta)!important;border-radius:6px!important;display:inline-flex;align-items:center;justify-content:center}
 .tag-ajustado{font-size:.75rem;color:var(--alerta);background:#151a22;border:1px solid var(--alerta);border-radius:5px;padding:.05rem .35rem;margin-left:.35rem}
 .tt{margin:.8rem 0}.tt div{display:flex;justify-content:space-between}.tt .g{font-size:1.4rem;font-weight:800}.ok{color:var(--exito)}
-.chk-manual,.chk-bonif{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.95rem;color:var(--acento);cursor:pointer}
-.chk-manual input,.chk-bonif input{width:auto!important}
-.box-manual{display:flex;gap:.5rem;margin-bottom:.8rem}
+.chk-bonif{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.95rem;color:var(--acento);cursor:pointer}
+.chk-bonif input{width:auto!important}
 .drawer-stock{position:fixed;right:-380px;top:0;width:360px;height:100%;background:#151a22;border-left:2px solid #34404f;box-shadow:-4px 0 15px rgba(0,0,0,.5);transition:right .3s ease;z-index:9999;padding:1rem;display:flex;flex-direction:column;box-sizing:border-box}
 .drawer-stock.open{right:0}
 .drawer-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;border-bottom:1px solid #2a3340;padding-bottom:.5rem}
@@ -1071,7 +1070,7 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
 }
 
 function carga(el, D, ses, mon) {
-  const S = { tipo: 'SALON', items: {}, manual: false, filtro: '' }, $ = q => el.querySelector(q), val = q => ($(q)?.value || '').trim();
+  const S = { tipo: 'SALON', items: {}, filtro: '' }, $ = q => el.querySelector(q), val = q => ($(q)?.value || '').trim();
   const NOMBRES = { SALON: 'Salón', RETIRO: 'Retiro', DELIVERY: 'Delivery' };
   let edicionMesa = null, guardandoPedido = false, cobrandoMesa = false;
   const esTandaAbierta = t => t.tipo === 'SALON' && !t.cobrada && _U(t.estado) !== 'CANCELADO' && _U(t.estado_cocina) !== 'CANCELADA';
@@ -1100,8 +1099,6 @@ function carga(el, D, ses, mon) {
     S.items = {};
     if ($('#q')) $('#q').value = '';
     if ($('#res')) $('#res').innerHTML = '';
-    if ($('#manNom')) $('#manNom').value = '';
-    if ($('#manPre')) $('#manPre').value = '';
     if ($('#mesa')) $('#mesa').value = '';
     if ($('#nom')) $('#nom').value = '';
     if ($('#tel')) $('#tel').value = '';
@@ -1117,16 +1114,8 @@ function carga(el, D, ses, mon) {
 <div id="tarjetaCliente"></div>
 <div id="edicionMesa" hidden></div>
 <div class="fl" id="dat"></div>
-<label class="chk-manual"><input type="checkbox" id="chkManual"> Ingreso manual de producto</label>
-<div id="boxManual" class="box-manual" style="display:none">
-<input id="manNom" placeholder="Nombre del producto libre">
-<input id="manPre" type="number" placeholder="Precio $" inputmode="numeric">
-<button type="button" class="sec" id="btnAddMan" style="width:auto">Agregar</button>
-</div>
-<div id="boxNormal">
 <div class="tp"><button type="button" class="sec" data-f="COMIDA">Comidas</button><button type="button" class="sec" data-f="BEBIDA">Bebidas</button><button type="button" class="sec" data-f="COMBO">Combos</button></div>
 <input id="q" placeholder="Buscar producto…" autocomplete="off"><div class="rs" id="res"></div>
-</div>
 <div id="car"></div><div class="tt" id="tt"></div><div id="pago"></div><p class="err" id="er"></p>
 <div style="display:flex;gap:.5rem;margin-top:.5rem">
   <button type="button" id="env" style="flex:1">CARGAR PEDIDO</button>
@@ -1344,43 +1333,6 @@ ${S.tipo === 'DELIVERY' ? `
       if ($('#er')) { $('#er').className = 'ok'; $('#er').textContent = 'Modificación cancelada. La tanda original no cambió.'; }
     };
   };
-
-  if ($('#chkManual')) {
-    $('#chkManual').onchange = (e) => {
-      S.manual = e.target.checked;
-      $('#boxNormal').style.display = S.manual ? 'none' : 'block';
-      $('#boxManual').style.display = S.manual ? 'flex' : 'none';
-    };
-  }
-
-  if ($('#btnAddMan')) {
-    $('#btnAddMan').onclick = () => {
-      const nom = val('#manNom'), pre = +val('#manPre');
-      if (!nom || !pre) return alert('Ingresá nombre y precio válido.');
-      const key = 'MANUAL_' + nom;
-      S.items[key] = {
-        key,
-        n: nom,
-        p: pre,
-        precioOriginal: pre,
-        ajuste_manual: false,
-        c: 1,
-        o: '',
-        cat: 'MANUAL',
-        t: 'COMIDA',
-        a_cocina: true,
-        detalle_cocina: '',
-        parte_nuestra: pre,
-        parte_socio: 0,
-        suma_puntos: true,
-        descuenta_de: [],
-        ops: [],
-        unidades: 1,
-        op: ''
-      };
-      $('#manNom').value = ''; $('#manPre').value = ''; lineas();
-    };
-  }
 
   // Diálogo fuera de #mm: los snapshots no borran la pantalla de cobro.
   const dialogoMesa = document.createElement('dialog');
