@@ -1585,7 +1585,6 @@ ${S.tipo === 'DELIVERY' ? `
     const tieneAjuste = itemsParaTicket.some(i => i.ajuste_manual);
     const notas = [];
     if (c.sinDescuentoPorCombo || c.avisoComboParcial) notas.push('Descuento no aplicable en combos');
-    if (tieneAjuste) notas.push('Incluye ajuste manual de precio');
     return {
       tipo: S.tipo,
       mesa: val('#mesa'),
