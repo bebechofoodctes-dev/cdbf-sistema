@@ -37,6 +37,179 @@ const parseDescuentaDe = val => {
   return String(val || '').split(/[\/,+]/).map(v => v.trim()).filter(Boolean);
 };
 
+// Cupones por producto: sólo sobre la parte propia de las categorías elegibles.
+// El cupón se calcula por unidad y reemplaza exclusivamente el descuento de su línea.
+const esProductoDescontable = (i, cats) => (cats || []).includes(_U(i.cat))
+  && _U(i.t || 'COMIDA') === 'COMIDA' && !i.promo && !/^PROMO\b|^FLASH/i.test(i.n);
+const partesCaja = i => ({
+  nuestra: i.ajuste_manual && _U(i.t || 'COMIDA') === 'COMIDA' ? Number(i.p)
+    : i.ajuste_manual && _U(i.t) === 'BEBIDA' ? 0 : Number(i.parte_nuestra ?? i.p ?? 0),
+  socio: i.ajuste_manual && _U(i.t) === 'BEBIDA' ? Number(i.p)
+    : i.ajuste_manual && _U(i.t || 'COMIDA') === 'COMIDA' ? 0 : Number(i.parte_socio ?? 0)
+});
+function montoCuponTanda(t) {
+  return Number(t.descuento_cupon_total ?? t.cupon?.monto ?? 0) || 0;
+}
+function etiquetaCuponLinea(c) {
+  if (!c) return '';
+  if (c.tipo === 'PORCENTAJE') return 'Cupón ' + Number(c.valor) + '%';
+  if (c.tipo === 'MONTO') return 'Cupón −' + pesos(c.valor) + ' c/u';
+  return 'Cupón anterior';
+}
+function calcularDescuentoCuponLinea(i, cats, cupon = i.cuponLinea) {
+  if (!cupon) return { monto: 0 };
+  const fallo = error => ({ error: String(i.n || 'Producto') + ': ' + error });
+  const cantidad = Number(i.c || 1), precio = Number(i.p), partes = partesCaja(i);
+  const bruto = Math.round(precio * cantidad * 100);
+  const socio = Math.round(partes.socio * cantidad * 100);
+  const propia = Math.round(partes.nuestra * cantidad * 100);
+  if (!Number.isInteger(cantidad) || cantidad <= 0 || ![precio, partes.nuestra, partes.socio].every(x => Number.isFinite(x) && x >= 0)
+      || ![bruto, socio, propia].every(Number.isSafeInteger) || socio > bruto) return fallo('Revisá el precio y la distribución.');
+  const base = Math.min(propia, bruto - socio);
+  if (cupon.tipo === 'LEGADO') {
+    // Pedidos anteriores con cupón general: conservar la asignación real, incluso
+    // cuando su división por cantidad original no es un número exacto de centavos.
+    const original = Number(cupon.monto_original_centavos), unidades = Number(cupon.cantidad_original);
+    if (!Number.isSafeInteger(original) || original < 0 || !Number.isInteger(unidades) || unidades <= 0)
+      return fallo('El cupón anterior no es válido. Revisalo con el lapicito.');
+    const monto = Math.round(original * cantidad / unidades);
+    if (!Number.isSafeInteger(monto) || monto > base) return fallo('Revisá el cupón anterior con el lapicito.');
+    return { monto, base };
+  }
+  if (!esProductoDescontable(i, cats)) return fallo('El cupón no aplica a este producto.');
+  if (i.ajuste_manual) return fallo('Elegí un ajuste manual o un cupón, no ambos.');
+  const v = Number(cupon.valor);
+  if (!['PORCENTAJE','MONTO'].includes(cupon.tipo) || !Number.isFinite(v) || v <= 0 || (cupon.tipo === 'PORCENTAJE' && v > 100))
+    return fallo('Ingresá un descuento válido.');
+  if (cupon.tipo === 'MONTO' && Math.abs(v * 100 - Math.round(v * 100)) > 0.000001)
+    return fallo('Ingresá un monto de hasta dos decimales.');
+  const baseUnidad = Math.min(Math.round(partes.nuestra * 100), Math.round((precio - partes.socio) * 100));
+  if (baseUnidad <= 0) return fallo('No hay importe propio elegible para el cupón.');
+  const descuentoUnidad = cupon.tipo === 'PORCENTAJE' ? Math.round(baseUnidad * v / 100) : Math.round(v * 100);
+  const monto = descuentoUnidad * cantidad;
+  if (!Number.isSafeInteger(monto) || descuentoUnidad <= 0) return fallo('El descuento debe ser de al menos un centavo por producto.');
+  if (descuentoUnidad > baseUnidad || monto > base) return fallo('El cupón supera el importe elegible de ' + pesos(baseUnidad / 100) + ' por unidad.');
+  return { monto, base };
+}
+function cuponLineaGuardado(tanda, item, cats) {
+  if (item.cupon_linea) return { ...item.cupon_linea };
+  if (!tanda.cupon || montoCuponTanda(tanda) <= 0) return null;
+  // Compatibilidad con pedidos registrados antes de mover los cupones al lápiz.
+  const descuento = Number(item.descuento_cupon || 0);
+  if (!descuento && !esProductoDescontable(item, cats)) return null;
+  return { tipo: 'LEGADO', monto_original_centavos: Math.round(descuento * 100),
+    cantidad_original: Number(item.c || item.cant || 1) };
+}
+function calcularCuponesPorProducto(items, cats, pctNivel) {
+  if (!items.some(i => i.cuponLinea)) return { activo: false, error: '', lineas: [] };
+  const fallo = error => ({ activo: false, error, lineas: [] });
+  const lineas = [];
+  for (const i of items) {
+    const cantidad = Number(i.c || 1), precio = Number(i.p), partes = partesCaja(i);
+    const bruto = Math.round(precio * cantidad * 100);
+    const socio = Math.round(partes.socio * cantidad * 100);
+    if (!Number.isInteger(cantidad) || cantidad <= 0 || ![precio, partes.nuestra, partes.socio].every(x => Number.isFinite(x) && x >= 0)
+        || ![bruto, socio].every(Number.isSafeInteger) || socio > bruto)
+      return fallo('Revisá el precio y la distribución de ' + String(i.n || '') + '.');
+    const evaluado = calcularDescuentoCuponLinea(i, cats);
+    if (evaluado.error) return fallo(evaluado.error);
+    // Un cupón sustituye el beneficio por nivel de esta línea, no el de las otras.
+    const nivel = i.cuponLinea || !esProductoDescontable(i, cats) ? 0 :
+      Math.max(0, Math.min(bruto - socio, Math.round(bruto * pctNivel)));
+    const descuento = evaluado.monto, neto = bruto - descuento - nivel;
+    lineas.push({ cantidad, bruto, socio, descuento, nivel, neto, nuestraNeta: neto - socio,
+      cupon: i.cuponLinea ? { ...i.cuponLinea, monto: descuento / 100, base: evaluado.base / 100 } : null });
+  }
+  const subtotal = lineas.reduce((a,l) => a + l.bruto, 0);
+  const neto = lineas.reduce((a,l) => a + l.neto, 0);
+  const montoCupon = lineas.reduce((a,l) => a + l.descuento, 0);
+  const montoNivel = lineas.reduce((a,l) => a + l.nivel, 0);
+  if (![subtotal, neto, montoCupon, montoNivel].every(Number.isSafeInteger)) return fallo('Importe fuera de rango.');
+  const redondeado = Math.ceil(neto / 10000) * 10000;
+  const ajusteRedondeo = redondeado - neto;
+  // Se acredita el redondeo a BebechoFood, sin tocar la parte del socio.
+  const lineaRedondeo = lineas.find(l => l.cupon && l.bruto > l.socio) || lineas.find(l => l.bruto > l.socio) || lineas[0];
+  lineaRedondeo.nuestraNeta += ajusteRedondeo;
+  return { activo: true, error: '', lineas, subtotal: subtotal / 100,
+    montoCupon: montoCupon / 100, montoNivel: montoNivel / 100, neto: neto / 100,
+    redondeado: redondeado / 100, ajusteRedondeo: ajusteRedondeo / 100 };
+}
+
+// Mapa de domicilio: mismo servicio y contrato del checkout BebechoFood 360.
+const API_ENVIOS_CAJA = 'https://bebecho360-envios.nestorhjara17.workers.dev';
+const LEAFLET_CAJA = 'https://unpkg.com/leaflet@1.9.4/dist/';
+const coordenadasCajaValidas = p => !!p && Number.isFinite(p.lat) && Number.isFinite(p.lon)
+  && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
+const linkMapaCaja = p => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(p.lat + ',' + p.lon);
+let promesaLeafletCaja = null;
+function cargarLeafletCaja() {
+  if (promesaLeafletCaja) return promesaLeafletCaja;
+  promesaLeafletCaja = new Promise((resolve, reject) => {
+    let css = document.querySelector('link[data-leaflet-caja]');
+    const nuevoCSS = !css;
+    if (!css) {
+      css = document.createElement('link'); css.rel = 'stylesheet';
+      css.href = LEAFLET_CAJA + 'leaflet.css'; css.dataset.leafletCaja = '';
+    }
+    const esperarCSS = css.sheet ? Promise.resolve() : new Promise((ok, fallo) => {
+      css.addEventListener('load', ok, { once: true });
+      css.addEventListener('error', fallo, { once: true });
+    });
+    if (nuevoCSS) document.head.appendChild(css);
+    const script = window.L?.map ? null : document.createElement('script');
+    const esperarJS = !script ? Promise.resolve() : new Promise((ok, fallo) => {
+      script.src = LEAFLET_CAJA + 'leaflet.js'; script.async = true;
+      script.onload = ok; script.onerror = fallo; document.head.appendChild(script);
+    });
+    const reloj = setTimeout(() => fallo(), 15000);
+    function fallo() {
+      clearTimeout(reloj);
+      if (!css.sheet) css.remove();
+      if (script && !window.L?.map) script.remove();
+      reject(new Error('No se pudo cargar el mapa. Podés ingresar los kilómetros y el monto manualmente.'));
+    }
+    Promise.all([esperarCSS, esperarJS]).then(() => {
+      if (!window.L?.map) return fallo();
+      clearTimeout(reloj); resolve(window.L);
+    }, fallo);
+  }).catch(error => { promesaLeafletCaja = null; throw error; });
+  return promesaLeafletCaja;
+}
+
+function sedeDeJornadaCaja(jornada, config) {
+  if (jornada?.estado !== 'ABIERTA') throw new Error('La jornada ya no está abierta.');
+  const modo = String(config?.modo || 'AUTO').toUpperCase();
+  if (modo === 'OG') return 'original';
+  if (modo === 'CD') return 'cava';
+  const fecha = String(jornada.fecha || jornada.hora_apertura || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('No se pudo determinar la sucursal de la jornada.');
+  const dia = new Date(fecha + 'T12:00:00Z').getUTCDay();
+  if ([2, 3, 4].includes(dia)) return 'original';
+  if ([0, 5, 6].includes(dia)) return 'cava';
+  throw new Error('No hay una sucursal activa configurada para esta jornada.');
+}
+
+async function cotizarMapaCaja(direccion, punto, sede, signal) {
+  if (!coordenadasCajaValidas(punto)) throw new Error('Marcá un domicilio válido.');
+  const domicilio = direccion.trim();
+  if (domicilio.length < 5 || domicilio.length > 200) throw new Error('Ingresá una dirección o referencia válida (5 a 200 caracteres).');
+  const respuesta = await fetch(API_ENVIOS_CAJA + '/calcular-envio', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+    body: JSON.stringify({ direccion: domicilio, lat: punto.lat, lon: punto.lon }), signal
+  });
+  let datos;
+  try { datos = await respuesta.json(); } catch { throw new Error('El servicio de envíos no respondió correctamente.'); }
+  if (!respuesta.ok || datos?.success !== true) throw new Error(typeof datos?.error === 'string' ? datos.error : 'No se pudo consultar el servicio de envíos.');
+  if (!Number.isFinite(datos.distancia_metros) || datos.distancia_metros < 0
+      || !Number.isFinite(datos.costo_envio) || datos.costo_envio < 0 || datos.moneda !== 'ARS'
+      || !coordenadasCajaValidas(datos.coordenadas_destino) || datos.metodo_ubicacion !== 'GPS'
+      || typeof datos.sucursal !== 'string') throw new Error('La cotización del mapa no es válida.');
+  if (datos.sucursal_id !== sede) throw new Error('La cotización corresponde a otra sucursal. Revisá la configuración de BebechoFood 360 o cargá el envío manualmente.');
+  if (Math.abs(datos.coordenadas_destino.lat - punto.lat) > 0.00001 || Math.abs(datos.coordenadas_destino.lon - punto.lon) > 0.00001)
+    throw new Error('El servicio no utilizó el punto seleccionado.');
+  return { km: datos.distancia_metros / 1000, costo: datos.costo_envio, sucursal: datos.sucursal, sucursal_id: datos.sucursal_id };
+}
+
 const CSS = `
 .cj{--card:#202833;--txt:#e9eef4;--tenue:#93a1b3;--acento:#4da3e0;--exito:#56c48f;--alerta:#f0b13c;min-height:100vh;color:var(--txt);font:17px/1.35 system-ui,sans-serif}
 .cj h1{font-size:1.9rem;margin:0 0 1rem}.cj button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:.9rem 1.2rem;cursor:pointer;background:var(--acento);color:#06121d;width:100%}
@@ -67,6 +240,14 @@ const CSS2 = `
 .tt{margin:.8rem 0}.tt div{display:flex;justify-content:space-between}.tt .g{font-size:1.4rem;font-weight:800}.ok{color:var(--exito)}
 .chk-bonif{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.95rem;color:var(--acento);cursor:pointer}
 .chk-bonif input{width:auto!important}
+.cj .precio-dialog label{display:block;color:var(--tenue);margin:.6rem 0 .25rem;font-size:.9rem}
+.cj .precio-dialog select,.cj .precio-dialog input{width:100%;box-sizing:border-box;padding:.65rem;font:inherit;color:var(--txt);background:#10151c;border:1px solid #34404f;border-radius:8px}
+.cj .precio-dialog [hidden]{display:none!important}
+.cj .precio-dialog .precio-previa{background:#151a22;border:1px solid #34404f;border-radius:9px;padding:.65rem;margin:.65rem 0}
+.cj .precio-dialog .precio-previa div{display:flex;justify-content:space-between;gap:.5rem}
+.cj .precio-dialog small{display:block;color:var(--tenue);margin:.4rem 0}
+.cj .precio-dialog .err{margin:.4rem 0}
+.cj .tag-cupon{color:var(--exito);border-color:var(--exito)}
 .drawer-stock{position:fixed;right:-380px;top:0;width:360px;height:100%;background:#151a22;border-left:2px solid #34404f;box-shadow:-4px 0 15px rgba(0,0,0,.5);transition:right .3s ease;z-index:9999;padding:1rem;display:flex;flex-direction:column;box-sizing:border-box}
 .drawer-stock.open{right:0}
 .drawer-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;border-bottom:1px solid #2a3340;padding-bottom:.5rem}
@@ -98,7 +279,12 @@ const CSS2 = `
 .cj .mesa-dialog .mesa-pie button{flex:1 1 9rem}
 .cj .mesa-dialog button:disabled,.cj #env:disabled{opacity:.55;cursor:not-allowed}
 .cj .edicion-mesa{background:#151a22;border:1px solid var(--alerta);border-radius:8px;padding:.6rem;margin:.55rem 0}
-.cj .edicion-mesa button{margin-top:.4rem;padding:.45rem}`;
+.cj .edicion-mesa button{margin-top:.4rem;padding:.45rem}
+.cj .mapa-dialog{width:min(48rem,calc(100vw - 1rem));max-height:92vh;padding:.85rem}
+.cj .mapa-caja{height:min(45vh,420px);min-height:220px;background:#151a22;border:1px solid #34404f;border-radius:10px;overflow:hidden;margin:.5rem 0;color:#202833}
+.cj .mapa-caja .leaflet-control-zoom a{font:700 20px/30px system-ui,sans-serif}
+.cj .mapa-estado{color:var(--tenue);font-size:.86rem;margin:.35rem 0;overflow-wrap:anywhere}
+.cj .mapa-dialog button:disabled{opacity:.5;cursor:not-allowed}`;
 
 function imprimirTicketDirecto(pedidoData) {
   if (!pedidoData) return;
@@ -113,6 +299,7 @@ function imprimirTicketDirecto(pedidoData) {
   const envio = Number(pedidoData.envio || 0);
   const totalDescuento = Number(pedidoData.total_descuento ?? pedidoData.descuento ?? 0);
   const notaDescuento = escH(pedidoData.nota_descuento || '');
+  const descuentoCuponTicket = Number(pedidoData.descuento_cupon_total ?? pedidoData.cupon?.monto ?? 0);
   const totalPagar = Number(pedidoData.total ?? Math.max(0, subtotal - totalDescuento + envio));
   const ahorro = Number(pedidoData.ahorro ?? totalDescuento);
 
@@ -180,10 +367,12 @@ function imprimirTicketDirecto(pedidoData) {
         const cant = Number(i.c || i.cant || 1);
         const precioUnit = Number(i.p ?? i.precio ?? 0);
         const marcaAjuste = i.ajuste_manual ? ' [Ajuste manual]' : '';
+        const marcaCupon = i.cupon_linea ? ' [' + etiquetaCuponLinea(i.cupon_linea) + ']' :
+          Number(i.descuento_cupon || 0) > 0 ? ' [Cupón]' : '';
         return `
         <tr>
           <td class="cen">${cant}</td>
-          <td>${escH(i.n || i.nombre || i.desc || i)}${i.op ? ' (' + escH(i.op) + ')' : ''}${escH(marcaAjuste)}</td>
+          <td>${escH(i.n || i.nombre || i.desc || i)}${i.op ? ' (' + escH(i.op) + ')' : ''}${escH(marcaAjuste + marcaCupon)}</td>
           <td class="num">${pForm(precioUnit)}</td>
           <td class="num">${pForm(i.total_linea ?? precioUnit * cant)}</td>
         </tr>`;
@@ -194,7 +383,8 @@ function imprimirTicketDirecto(pedidoData) {
   <div class="totales">
     <div class="totales-row"><span>Subtotal:</span> <span>${pForm(subtotal)}</span></div>
     <div class="totales-row"><span>Envío${pedidoData.envio_bonificado ? ' (bonificado)' : ''}:</span> <span>${pForm(envio)}</span></div>
-    <div class="totales-row"><span>Total descuento:</span> <span>${pForm(totalDescuento)}</span></div>
+    <div class="totales-row"><span>${descuentoCuponTicket > 0 ? 'Descuento neto:' : 'Total descuento:'}</span> <span>${pForm(totalDescuento)}</span></div>
+    ${descuentoCuponTicket > 0 ? `<div class="totales-row"><span>Cupones (incluidos):</span><span>${pForm(descuentoCuponTicket)}</span></div>` : ''}
     ${pedidoData.ajuste_redondeo ? `<div class="totales-row"><span>Ajuste de redondeo (incluido):</span> <span>${pForm(pedidoData.ajuste_redondeo)}</span></div>` : ''}
     <div class="totales-row"><span>Productos netos:</span> <span>${pForm(totalPagar - envio)}</span></div>
     ${notaDescuento ? `<div class="totales-row"><span><i>${notaDescuento}</i></span> <span></span></div>` : ''}
@@ -654,7 +844,7 @@ async function panel(root, ses) {
 <div class="hist-fecha">${esc(dia)}</div>
 ${lista.map(t => {
   const cancelada = _U(t.estado) === 'CANCELADO' || _U(t.estado_cocina) === 'CANCELADA';
-  const prodTxt = (t.items || []).map(i => `${i.c || i.cant || 1}x ${i.n || i.nombre}${i.op ? ' (' + i.op + ')' : ''}${i.ajuste_manual ? ' [Ajuste manual]' : ''}`).join(', ') || 'Sin detalle';
+  const prodTxt = (t.items || []).map(i => `${i.c || i.cant || 1}x ${i.n || i.nombre}${i.op ? ' (' + i.op + ')' : ''}${i.ajuste_manual ? ' [Ajuste manual]' : ''}${i.cupon_linea ? ' [' + etiquetaCuponLinea(i.cupon_linea) + ']' : ''}`).join(', ') || 'Sin detalle';
   const tipoTxt = TIPOS_ETQ[_U(t.tipo)] || (t.tipo || 'Pedido');
   const motivo = t.motivo_cancelacion || t.motivo || 'Sin motivo especificado';
   return `
@@ -664,6 +854,7 @@ ${lista.map(t => {
     <b>${cancelada ? 'CANCELADO' : pesos(t.total)}</b>
   </div>
   <div class="hist-items">${esc(prodTxt)}</div>
+  ${montoCuponTanda(t) > 0 ? `<div class="hist-items ok">${t.cupones_por_producto ? 'Cupones por producto' : 'Cupón'}: −${pesos(montoCuponTanda(t))}</div>` : ''}
   <div class="hist-top" style="font-size:.85rem">
     <span class="tenue">Entrega: <b>${esc(tipoTxt)}</b></span>
     ${!cancelada ? `<span class="tenue">${esc(t.metodoPago || '')}</span>` : ''}
@@ -919,6 +1110,13 @@ ${editable ? `<div style="grid-column:1/3;display:flex;gap:.4rem;margin-top:.4re
     let venta_socio = 0;
 
     tandasSnapshotDocs.forEach(t => {
+      // Para pedidos con cupón, usar los importes netos ya registrados.
+      if (t.cupones_por_producto || montoCuponTanda(t) > 0) {
+        const socio = Number(t.parte_socio_total || 0);
+        venta_socio += socio;
+        venta_comidas += Math.round((Number(t.subtotal_redondeado || 0) - socio) * 100) / 100;
+        return;
+      }
       const items = t.items || [];
       let socioTanda = 0;
       let nuestraBaseTanda = 0;
@@ -1073,6 +1271,7 @@ function carga(el, D, ses, mon) {
   const S = { tipo: 'SALON', items: {}, filtro: '' }, $ = q => el.querySelector(q), val = q => ($(q)?.value || '').trim();
   const NOMBRES = { SALON: 'Salón', RETIRO: 'Retiro', DELIVERY: 'Delivery' };
   let edicionMesa = null, guardandoPedido = false, cobrandoMesa = false;
+  let ubicacionMapa = null, cerrarMapaActivo = null;
   const esTandaAbierta = t => t.tipo === 'SALON' && !t.cobrada && _U(t.estado) !== 'CANCELADO' && _U(t.estado_cocina) !== 'CANCELADA';
   const editableMesa = t => esTandaAbierta(t) && _U(t.estado) !== 'ENTREGADO'
     && !(t.a_cocina !== false && (_U(t.estado) === 'LISTA' || _U(t.estado_cocina) === 'LISTA'));
@@ -1081,11 +1280,11 @@ function carga(el, D, ses, mon) {
   const firmaEdicion = t => serializar({
     mesa: String(t.mesa || '').trim(), jornada: t.id_jornada, cuenta: t.cuenta,
     tipo: t.tipo, cobrada: !!t.cobrada, estado: t.estado, estado_cocina: t.estado_cocina || '',
-    items: t.items || [], total: t.total, stock: t.stock_descontado ?? null,
+    items: t.items || [], total: t.total, cupon: t.cupon ?? null, stock: t.stock_descontado ?? null,
     stock_restituido: !!t.stock_restituido, puntos: t.puntos_acreditados ?? null
   });
   const firmaCobro = tandas => serializar(tandas.map(t => ({
-    id: t.id, cuenta: t.cuenta, total: Number(t.total), items: t.items || []
+    id: t.id, cuenta: t.cuenta, total: Number(t.total), items: t.items || [], cupon: t.cupon ?? null
   })).sort((a, b) => a.id.localeCompare(b.id)));
   const puedeCambiarCarga = () => {
     if (guardandoPedido || cobrandoMesa) { alert('Esperá a que termine la operación actual.'); return false; }
@@ -1097,6 +1296,7 @@ function carga(el, D, ses, mon) {
     edicionMesa = null;
     actualizarEdicionMesa();
     S.items = {};
+    limpiarUbicacionMapa(false);
     if ($('#q')) $('#q').value = '';
     if ($('#res')) $('#res').innerHTML = '';
     if ($('#mesa')) $('#mesa').value = '';
@@ -1116,7 +1316,8 @@ function carga(el, D, ses, mon) {
 <div class="fl" id="dat"></div>
 <div class="tp"><button type="button" class="sec" data-f="COMIDA">Comidas</button><button type="button" class="sec" data-f="BEBIDA">Bebidas</button><button type="button" class="sec" data-f="COMBO">Combos</button></div>
 <input id="q" placeholder="Buscar producto…" autocomplete="off"><div class="rs" id="res"></div>
-<div id="car"></div><div class="tt" id="tt"></div><div id="pago"></div><p class="err" id="er"></p>
+<div id="car"></div><div class="tt" id="tt"></div>
+<div id="pago"></div><p class="err" id="er"></p>
 <div style="display:flex;gap:.5rem;margin-top:.5rem">
   <button type="button" id="env" style="flex:1">CARGAR PEDIDO</button>
   <button type="button" class="sec" id="btnPrint" style="flex:1;background:#2d3846;color:var(--txt)">🖨️ GENERAR TICKET</button>
@@ -1135,7 +1336,7 @@ function carga(el, D, ses, mon) {
 
   const calc = () => {
     const L = Object.values(S.items);
-    const sub = L.reduce((s, i) => s + Number(i.p || 0) * Number(i.c || 1), 0);
+    const subOriginal = L.reduce((s, i) => s + Number(i.p || 0) * Number(i.c || 1), 0);
     const des = L
       .filter(i => (D.cats || []).includes(_U(i.cat)) && _U(i.t || 'COMIDA') === 'COMIDA' && !i.promo && !/^PROMO\b|^FLASH/i.test(i.n))
       .reduce((s, i) => s + Number(i.p || 0) * Number(i.c || 1), 0);
@@ -1145,15 +1346,22 @@ function carga(el, D, ses, mon) {
     const cli = S.tipo === 'SALON' ? null : (D.clientes || []).find(c => _U(c.n) === _U(val('#nom')));
     const r = cli && (D.reglas || []).find(x => x.nivel === cli.nivel);
     const aplica = r && (r.dias === 'TODOS' || r.dias.split(',').includes(D.dia));
-    const pct = aplica ? r.pct : 0;
-    const rd = Math.ceil((sub - des * pct) / 100) * 100;
+    const pctNivel = aplica ? r.pct : 0;
+    const rdNivel = Math.ceil((subOriginal - des * pctNivel) / 100) * 100;
+    const evaluacionCupon = calcularCuponesPorProducto(L, D.cats, pctNivel);
+    const conCupones = evaluacionCupon.activo;
+    const sub = conCupones ? evaluacionCupon.subtotal : subOriginal;
+    // En pedidos mixtos se guardan partes netas por línea, y el porcentaje global
+    // queda en cero para que los reportes no vuelvan a descontar los mismos importes.
+    const pct = conCupones ? 0 : pctNivel;
+    const rd = conCupones ? evaluacionCupon.redondeado : rdNivel;
 
-    const sinDescuentoPorCombo = pct > 0 && tieneCombo && des === 0;
-    const avisoComboParcial = pct > 0 && tieneCombo && des > 0;
+    const sinDescuentoPorCombo = pctNivel > 0 && tieneCombo && des === 0;
+    const avisoComboParcial = pctNivel > 0 && tieneCombo && des > 0;
 
     const tieneEnvioGratisRegla = !!r && (r.gratis === 'SI' || Number(r.gratis) > 0);
     const minGratis = Number(r && r.gratis) > 0 ? Number(r.gratis) : 15000;
-    const gratis = S.tipo === 'DELIVERY' && tieneEnvioGratisRegla && rd >= minGratis;
+    const gratis = S.tipo === 'DELIVERY' && tieneEnvioGratisRegla && rdNivel >= minGratis;
 
     const km = S.tipo === 'DELIVERY' ? +val('#km') || 0 : 0;
     const envioBase = S.tipo === 'DELIVERY' ? (val('#mon') !== '' ? +val('#mon') || 0 : obtenerPrecioEnvioCalculado(km)) : 0;
@@ -1170,6 +1378,13 @@ function carga(el, D, ses, mon) {
       sub,
       des,
       pct,
+      pctNivel,
+      conCupones,
+      cuponError: evaluacionCupon.error,
+      lineasCupon: evaluacionCupon.lineas,
+      montoCupon: evaluacionCupon.montoCupon || 0,
+      montoNivel: evaluacionCupon.montoNivel || 0,
+      ajusteRedondeoCupon: evaluacionCupon.ajusteRedondeo || 0,
       gratis,
       bonificado,
       km,
@@ -1190,6 +1405,14 @@ function carga(el, D, ses, mon) {
 
   const totales = () => {
     const c = calc();
+    Object.values(S.items).forEach((i, idx) => {
+      const importe = el.querySelector('[data-total-linea="' + idx + '"]');
+      if (!importe) return;
+      const l = c.conCupones ? c.lineasCupon[idx] : null;
+      importe.innerHTML = l && (l.descuento > 0 || l.nivel > 0)
+        ? '<small style="color:var(--tenue);text-decoration:line-through">' + pesos(l.bruto / 100) + '</small> <b class="ok">' + pesos(l.neto / 100) + '</b>'
+        : pesos(i.p * i.c);
+    });
     const tc = $('#tarjetaCliente');
     if (tc) {
       if (S.tipo !== 'SALON' && val('#nom')) {
@@ -1204,6 +1427,10 @@ ${c.ahorro > 0 ? `<div style="color:var(--exito);font-weight:bold;margin-top:.3r
     }
     if ($('#tt')) {
       $('#tt').innerHTML = `<div><span>Productos</span><span>${pesos(c.sub)}</span></div>
+${c.conCupones ? `<div class="ok"><span>Cupones por producto</span><span>−${pesos(c.montoCupon)}</span></div>` : ''}
+${c.conCupones && c.montoNivel > 0 ? `<div class="ok"><span>Descuento por nivel</span><span>−${pesos(c.montoNivel)}</span></div>` : ''}
+${c.conCupones && c.ajusteRedondeoCupon > 0 ? `<div><span>Redondeo hacia arriba</span><span>+${pesos(c.ajusteRedondeoCupon)}</span></div>` : ''}
+${c.cuponError ? `<p class="err" role="status">${esc(c.cuponError)}</p>` : ''}
 ${c.pct && !c.sinDescuentoPorCombo ? `<div><span>Descuento ${Math.round(c.pct * 100)}% (redondeado)</span><span>${pesos(c.rd)}</span></div>` : ''}
 ${c.sinDescuentoPorCombo || c.avisoComboParcial ? `<div><span style="color:var(--alerta);font-size:.9rem">Descuento no aplicable en combos</span><span></span></div>` : ''}
 ${S.tipo === 'DELIVERY' ? `
@@ -1211,49 +1438,117 @@ ${S.tipo === 'DELIVERY' ? `
 <span>Envío ${c.km ? '(' + c.km + ' km)' : ''} ${c.gratis ? '<span class="ok">sin cargo</span>' : c.bonificado ? '<span class="ok">bonificado</span>' : ''}</span>
 <span>${pesos(c.envioCliente)} ${(c.gratis || c.bonificado) && c.envioBase > 0 ? `<small style="color:var(--tenue)">(Repartidor: ${pesos(c.envioBase)})</small>` : ''}</span>
 </div>` : ''}
-<div class="g"><span>Total</span><span>${pesos(c.total)}</span></div>`;
+<div class="g"><span>${c.cuponError ? 'Total provisional' : 'Total'}</span><span>${pesos(c.total)}</span></div>`;
     }
   };
 
   const ajustarPrecioLinea = (key) => {
     const item = S.items[key];
-    if (!item) return;
-    const base = item.precioOriginal !== undefined ? item.precioOriginal : item.p;
-    const entrada = prompt(
-      `Ajustar precio unitario de "${item.n}" (Original: $${base}, Cant: ${item.c}). Dejá vacío o poné el mismo valor para restaurar:`,
-      String(item.p)
-    );
-    if (entrada === null) return;
-    const limpio = entrada.trim();
-    if (limpio === '' || Number(limpio) === Number(base)) {
-      item.precioOriginal = base;
-      item.p = Number(base);
-      item.ajuste_manual = false;
-    } else {
-      const nuevoPrecio = Number(limpio);
-      if (isNaN(nuevoPrecio) || nuevoPrecio < 0) {
-        alert('Ingresá un precio válido.');
-        return;
+    if (!item || guardandoPedido || cobrandoMesa) return;
+    const base = Number(item.precioOriginal ?? item.p);
+    const original = { ...item, p: base, ajuste_manual: false, cuponLinea: null };
+    const elegible = esProductoDescontable(original, D.cats) && partesCaja(original).nuestra > 0 && base > partesCaja(original).socio;
+    const previo = item.cuponLinea;
+    const dialogo = document.createElement('dialog');
+    dialogo.className = 'mesa-dialog precio-dialog';
+    dialogo.setAttribute('aria-label', 'Ajustar precio de ' + item.n);
+    dialogo.innerHTML = `<h2>✏️ Ajustar precio</h2>
+    <b>${esc(item.n)}${item.op ? ' (' + esc(item.op) + ')' : ''}</b>
+    <div class="precio-previa"><div><span>Precio original unitario</span><b>${pesos(base)}</b></div><div><span>Cantidad</span><b>${esc(item.c)}</b></div></div>
+    <form id="precioFormulario" novalidate>
+      <label for="precioModo">Tipo de ajuste</label>
+      <select id="precioModo">
+        <option value="ORIGINAL">Restaurar precio original / quitar cupón</option>
+        <option value="MANUAL">Modificar precio manualmente</option>
+        <option value="PORCENTAJE" ${elegible ? '' : 'disabled'}>Cupón de descuento (%)</option>
+        <option value="MONTO" ${elegible ? '' : 'disabled'}>Cupón de monto fijo ($)</option>
+        ${previo?.tipo === 'LEGADO' ? '<option value="LEGADO">Conservar cupón anterior</option>' : ''}
+      </select>
+      ${!elegible ? '<small>Los cupones solo aplican a comidas elegibles, no a bebidas, combos ni promociones. Podés ajustar el precio manualmente.</small>' : '<small>El cupón es por unidad y reemplaza el descuento por nivel únicamente en este producto.</small>'}
+      <div id="precioCampoCaja" hidden><label for="precioValor" id="precioValorLabel">Valor</label><input id="precioValor" type="number" inputmode="decimal" step="any"></div>
+      <div class="precio-previa"><div><span>Precio unitario resultante</span><b id="precioResultado">—</b></div><div><span>Total de la línea</span><b id="precioTotalLinea">—</b></div></div>
+      <small id="precioNota"></small>
+      <p class="err" id="precioError" role="status"></p>
+      <div class="mesa-pie"><button type="button" class="sec" id="precioCancelar">Cancelar</button><button type="submit" id="precioGuardar">Aplicar</button></div>
+    </form>`;
+    (el.closest('.cj') || el).appendChild(dialogo);
+    const q = selector => dialogo.querySelector(selector);
+    const modo = q('#precioModo'), campo = q('#precioValor'), guardar = q('#precioGuardar');
+    const cerrar = () => { if (dialogo.open) dialogo.close(); dialogo.remove(); };
+    q('#precioCancelar').onclick = cerrar;
+    dialogo.addEventListener('cancel', e => { e.preventDefault(); cerrar(); });
+    dialogo.addEventListener('close', () => dialogo.remove());
+    modo.value = previo ? previo.tipo : 'MANUAL';
+    if (!modo.value || (modo.value === 'PORCENTAJE' || modo.value === 'MONTO') && !elegible) modo.value = 'ORIGINAL';
+    const prepararCampo = () => {
+      const m = modo.value;
+      const pideValor = ['MANUAL', 'PORCENTAJE', 'MONTO'].includes(m);
+      q('#precioCampoCaja').hidden = !pideValor;
+      campo.disabled = !pideValor;
+      q('#precioValorLabel').textContent = m === 'MANUAL' ? 'Nuevo precio unitario ($)' : m === 'PORCENTAJE' ? 'Porcentaje de descuento (%)' : 'Descuento por unidad ($)';
+      campo.min = m === 'MANUAL' ? '0' : '0.01';
+      if (m === 'PORCENTAJE') campo.max = '100'; else campo.removeAttribute('max');
+      campo.value = m === 'MANUAL' ? String(item.p) : previo?.tipo === m ? String(previo.valor) : '';
+    };
+    const evaluar = () => {
+      const m = modo.value, txt = campo.value.trim(), v = Number(txt);
+      let candidato = { ...original };
+      if (m === 'MANUAL') {
+        if (!txt || !Number.isFinite(v) || v < 0) return { error: 'Ingresá un precio válido.' };
+        candidato.p = v;
+        candidato.ajuste_manual = v !== base;
+      } else if (m === 'LEGADO') {
+        candidato = { ...item };
+      } else if (m === 'PORCENTAJE' || m === 'MONTO') {
+        if (!elegible || !txt || !Number.isFinite(v) || v <= 0 || (m === 'PORCENTAJE' && v > 100))
+          return { error: m === 'PORCENTAJE' ? 'Ingresá un porcentaje mayor a 0 y hasta 100.' : 'Ingresá un monto positivo.' };
+        candidato.cuponLinea = { tipo: m, valor: v };
       }
+      const evaluado = calcularDescuentoCuponLinea(candidato, D.cats);
+      if (evaluado.error) return evaluado;
+      const total = Math.round(candidato.p * candidato.c * 100 - evaluado.monto) / 100;
+      return { candidato, total, unitario: total / candidato.c };
+    };
+    const render = () => {
+      const r = evaluar();
+      q('#precioError').textContent = r.error || '';
+      q('#precioNota').textContent = ['MANUAL','ORIGINAL'].includes(modo.value) ? 'El descuento por nivel, si corresponde, se calcula después.' : 'No se acumula con el descuento por nivel en este producto.';
+      guardar.disabled = !!r.error;
+      q('#precioResultado').textContent = r.error ? '—' : pesos(Math.round(r.unitario * 100) / 100);
+      q('#precioTotalLinea').textContent = r.error ? '—' : pesos(r.total);
+    };
+    modo.onchange = () => { prepararCampo(); render(); if (!campo.disabled) campo.focus(); };
+    campo.oninput = render;
+    q('#precioFormulario').onsubmit = e => {
+      e.preventDefault();
+      if (guardandoPedido || cobrandoMesa || S.items[key] !== item) { cerrar(); return; }
+      const r = evaluar();
+      if (r.error) { render(); return; }
       item.precioOriginal = base;
-      item.p = nuevoPrecio;
-      item.ajuste_manual = true;
-    }
-    lineas();
+      item.p = r.candidato.p;
+      item.ajuste_manual = r.candidato.ajuste_manual;
+      item.cuponLinea = r.candidato.cuponLinea || null;
+      cerrar();
+      lineas();
+    };
+    prepararCampo();
+    render();
+    dialogo.showModal();
   };
 
   const lineas = () => {
     if (!$('#car')) return;
-    $('#car').innerHTML = Object.values(S.items).map(i => `
+    $('#car').innerHTML = Object.values(S.items).map((i, idx) => `
 <div class="ln">
   <div>
     <b>${esc(i.n)}</b> ${i.op ? `<small style="color:var(--acento)">(${esc(i.op)})</small>` : ''}
     ${i.ajuste_manual ? `<span class="tag-ajustado">Ajuste manual</span>` : ''}
-    <button type="button" class="btn-lapiz" data-ed="${esc(i.key)}" title="Ajustar precio manualmente">✏️</button>
+    ${i.cuponLinea ? `<span class="tag-ajustado tag-cupon">${esc(etiquetaCuponLinea(i.cuponLinea))}</span>` : ''}
+    <button type="button" class="btn-lapiz" data-ed="${esc(i.key)}" title="Ajustar precio o aplicar cupón">✏️</button>
   </div>
   <div class="q"><button type="button" class="sec" data-m="${esc(i.key)}">-</button>${i.c}<button type="button" class="sec" data-p="${esc(i.key)}">+</button></div>
   <input data-o="${esc(i.key)}" placeholder="Nota para cocina" value="${esc(i.o)}">
-  <span>${pesos(i.p * i.c)}</span>
+  <span data-total-linea="${idx}">${pesos(i.p * i.c)}</span>
 </div>`).join('');
     $('#car').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { const i = S.items[b.dataset.m]; if (--i.c <= 0) delete S.items[b.dataset.m]; lineas(); });
     $('#car').querySelectorAll('[data-p]').forEach(b => b.onclick = () => { S.items[b.dataset.p].c++; lineas(); });
@@ -1272,6 +1567,114 @@ ${S.tipo === 'DELIVERY' ? `
     }
   };
 
+  // La selección está asociada al domicilio de esta carga, no al cliente global.
+  const limpiarUbicacionMapa = (limpiarImportes = true) => {
+    if (cerrarMapaActivo) cerrarMapaActivo();
+    if (ubicacionMapa && limpiarImportes) {
+      if ($('#km') && Number(val('#km')) === ubicacionMapa.km) $('#km').value = '';
+      if ($('#mon') && Number(val('#mon')) === ubicacionMapa.costo) $('#mon').value = '';
+    }
+    ubicacionMapa = null;
+    if ($('#mapaEstado')) $('#mapaEstado').textContent = '';
+  };
+  const mostrarUbicacionMapa = () => {
+    if ($('#mapaEstado')) $('#mapaEstado').textContent = ubicacionMapa
+      ? '📍 Ubicación marcada · ' + (ubicacionMapa.sucursal || 'Mapa') + ' · ' + val('#km') + ' km'
+      : '';
+  };
+  const abrirMapaEnvio = async () => {
+    if (S.tipo !== 'DELIVERY' || guardandoPedido || cobrandoMesa || cerrarMapaActivo) return;
+    const dialogo = document.createElement('dialog');
+    dialogo.className = 'mesa-dialog mapa-dialog';
+    dialogo.setAttribute('aria-label', 'Seleccionar domicilio en el mapa');
+    dialogo.innerHTML = `<h2>📍 Marcá el domicilio</h2>
+<p class="mapa-estado">Acercá el mapa y tocá el punto de entrega. Tocá otra vez para corregirlo.</p>
+<div class="mapa-caja" aria-label="Mapa interactivo de Corrientes"></div>
+<p class="mapa-estado" role="status">Cargando mapa…</p>
+<div class="mesa-pie"><button type="button" class="sec" data-cancelar-mapa>Cancelar</button><button type="button" data-confirmar-mapa disabled>Confirmar ubicación y calcular envío</button></div>`;
+    (el.closest('.cj') || el).appendChild(dialogo);
+    const caja = dialogo.querySelector('.mapa-caja'), estado = dialogo.querySelector('[role="status"]');
+    const confirmar = dialogo.querySelector('[data-confirmar-mapa]');
+    const cancelar = dialogo.querySelector('[data-cancelar-mapa]');
+    const dirOriginal = val('#dir'), nomOriginal = val('#nom');
+    const inicial = ubicacionMapa?.punto || null;
+    let punto = inicial, mapa = null, marcador = null, ocupado = false, cerrado = false;
+    let controlador = null;
+    const cerrar = () => {
+      if (cerrado) return;
+      cerrado = true;
+      controlador?.abort();
+      if (mapa) mapa.remove();
+      if (dialogo.open) dialogo.close();
+      dialogo.remove();
+      if (cerrarMapaActivo === cerrar) cerrarMapaActivo = null;
+    };
+    cerrarMapaActivo = cerrar;
+    cancelar.onclick = cerrar;
+    dialogo.addEventListener('cancel', e => { e.preventDefault(); cerrar(); });
+    dialogo.addEventListener('close', cerrar);
+    dialogo.showModal();
+    try {
+      const L = await cargarLeafletCaja();
+      if (cerrado || !dialogo.isConnected) { cerrar(); return; }
+      mapa = L.map(caja, { zoomControl: true }).setView(inicial ? [inicial.lat, inicial.lon] : [-27.4692, -58.8306], inicial ? 18 : 14);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors', maxZoom: 19
+      }).addTo(mapa);
+      const marcar = latlng => {
+        if (cerrado || ocupado) return;
+        punto = { lat: latlng.lat, lon: latlng.lng };
+        if (marcador) marcador.setLatLng(latlng);
+        else marcador = L.circleMarker(latlng, { radius: 11, color: '#ffda45', weight: 4, fillColor: '#ef086d', fillOpacity: 1 }).addTo(mapa);
+        estado.textContent = 'Punto elegido: ' + punto.lat.toFixed(6) + ', ' + punto.lon.toFixed(6);
+        confirmar.disabled = !coordenadasCajaValidas(punto);
+      };
+      if (inicial) marcar(L.latLng(inicial.lat, inicial.lon));
+      else estado.textContent = 'Todavía no seleccionaste un punto.';
+      mapa.on('click', e => marcar(e.latlng));
+      setTimeout(() => { if (!cerrado) mapa.invalidateSize(); }, 100);
+      confirmar.onclick = async () => {
+        if (cerrado || ocupado || !coordenadasCajaValidas(punto)) return;
+        ocupado = true; confirmar.disabled = true;
+        estado.textContent = 'Calculando distancia y tarifa desde la sucursal de la jornada…';
+        controlador = new AbortController();
+        const señal = controlador.signal;
+        const reloj = setTimeout(() => controlador.abort(), 20000);
+        const seleccionado = { ...punto };
+        const link = linkMapaCaja(seleccionado);
+        const direccion = dirOriginal || link;
+        try {
+          const [jornada, cfg] = await Promise.all([
+            getDocFromServer(doc(db, 'jornadas', ses.j)),
+            getDocFromServer(doc(db, 'config', 'bebecho360'))
+          ]);
+          if (cerrado || señal.aborted) throw new Error('Se canceló el cálculo.');
+          const sede = sedeDeJornadaCaja(jornada.exists() ? jornada.data() : null, cfg.exists() ? cfg.data() : {});
+          const cotizacion = await cotizarMapaCaja(direccion, seleccionado, sede, señal);
+          // Nunca reemplazar el importe de otro pedido o de un formulario que cambió.
+          if (cerrado || señal.aborted || !el.isConnected || S.tipo !== 'DELIVERY' || val('#dir') !== dirOriginal || val('#nom') !== nomOriginal) {
+            cerrar(); return;
+          }
+          ubicacionMapa = { punto: seleccionado, ...cotizacion };
+          $('#dir').value = direccion;
+          $('#km').value = String(cotizacion.km);
+          $('#mon').value = String(cotizacion.costo);
+          mostrarUbicacionMapa();
+          totales();
+          cerrar();
+        } catch (error) {
+          if (!cerrado) estado.textContent = (señal.aborted ? 'La consulta tardó demasiado.' : (error.name === 'TypeError' ? 'No se pudo conectar al servicio de envíos.' : error.message || 'No se pudo calcular el envío.')) + ' Podés reintentar o cancelar y cargarlo manualmente.';
+        } finally {
+          clearTimeout(reloj);
+          ocupado = false;
+          if (!cerrado) confirmar.disabled = !coordenadasCajaValidas(punto);
+        }
+      };
+    } catch (error) {
+      if (!cerrado) estado.textContent = error.message || 'No se pudo cargar el mapa. Usá la carga manual.';
+    }
+  };
+
   const datos = () => {
     if (!$('#dat')) return;
     $('#dat').innerHTML = S.tipo === 'SALON' ? '<input id="mesa" placeholder="Mesa N°" inputmode="numeric">'
@@ -1279,6 +1682,8 @@ ${S.tipo === 'DELIVERY' ? `
 ${S.tipo === 'DELIVERY' ? `
 <input id="tel" placeholder="WhatsApp (ej. 3794123456)" inputmode="numeric" maxlength="14">
 <input id="dir" placeholder="Dirección o link de Google Maps">
+<button type="button" class="sec" id="elegirMapa">📍 Elegir domicilio en el mapa</button>
+<div class="mapa-estado" id="mapaEstado" role="status"></div>
 <div style="display:flex;gap:.5rem">
 <input id="km" type="number" step="0.1" min="0" placeholder="Km de distancia" inputmode="decimal">
 <input id="mon" type="number" min="0" placeholder="Monto manual ($)" inputmode="numeric">
@@ -1289,7 +1694,13 @@ ${S.tipo === 'DELIVERY' ? `
 ` : ''}`;
     $('#dat').querySelectorAll('input').forEach(i => {
       i.oninput = () => {
+        if (i.id === 'dir' || i.id === 'nom') limpiarUbicacionMapa();
         if (i.id === 'nom') autocompletarContactoCliente();
+        if (i.id === 'km' && ubicacionMapa) {
+          // Al modificar kilómetros se vuelve a la tarifa local sugerida.
+          if ($('#mon') && Number(val('#mon')) === ubicacionMapa.costo) $('#mon').value = '';
+          mostrarUbicacionMapa();
+        }
         if (i.id === 'km' && val('#km')) {
           const precioSugerido = obtenerPrecioEnvioCalculado(+val('#km'));
           if ($('#mon')) $('#mon').placeholder = `Sugerido: $${precioSugerido}`;
@@ -1298,6 +1709,7 @@ ${S.tipo === 'DELIVERY' ? `
       };
       if (i.type === 'checkbox') i.onchange = totales;
     });
+    if ($('#elegirMapa')) $('#elegirMapa').onclick = abrirMapaEnvio;
     if ($('#nom')) {
       $('#nom').onchange = () => {
         autocompletarContactoCliente();
@@ -1310,7 +1722,7 @@ ${S.tipo === 'DELIVERY' ? `
     mesas(true);
   };
 
-  const tipo = t => { S.tipo = t; el.querySelectorAll('[data-t]').forEach(b => b.className = b.dataset.t === t ? 'on' : 'sec'); datos(); };
+  const tipo = t => { limpiarUbicacionMapa(false); S.tipo = t; el.querySelectorAll('[data-t]').forEach(b => b.className = b.dataset.t === t ? 'on' : 'sec'); datos(); };
   el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
     if (puedeCambiarCarga()) tipo(b.dataset.t);
   });
@@ -1368,6 +1780,7 @@ ${S.tipo === 'DELIVERY' ? `
       cuenta_mesa_pendiente: true, items, subtotal, total,
       envio: 0, puntos_estimados: 0,
       total_descuento: sum(t => Number(t.total_descuento ?? 0)),
+      descuento_cupon_total: sum(montoCuponTanda),
       ahorro: sum(t => Number(t.ahorro ?? t.total_descuento ?? 0)),
       ajuste_redondeo: Math.round((total - items.reduce((a, i) => a + i.total_linea, 0)) * 100) / 100
     });
@@ -1405,9 +1818,10 @@ ${S.tipo === 'DELIVERY' ? `
       <div class="mesa-grupo">
         <div class="mesa-fila"><b>Tanda ${idx + 1}${t.cuenta ? ' · ' + esc(t.cuenta) : ''}</b><small>${esc(t.a_cocina === false ? 'Sin cocina' : etiquetasMesa[t.estado] || t.estado || '')}</small></div>
         ${itemsMesa(t).map(i => `<div class="mesa-item mesa-fila">
-          <div><b>${esc(i.c)} × ${esc(i.n || i.nombre || 'Producto')}</b>${i.op ? '<small>' + esc(i.op) + '</small>' : ''}${i.o ? '<small>' + esc(i.o) + '</small>' : ''}${i.ajuste_manual ? '<small>Ajuste manual de precio</small>' : ''}</div>
+          <div><b>${esc(i.c)} × ${esc(i.n || i.nombre || 'Producto')}</b>${i.op ? '<small>' + esc(i.op) + '</small>' : ''}${i.o ? '<small>' + esc(i.o) + '</small>' : ''}${i.ajuste_manual ? '<small>Ajuste manual de precio</small>' : ''}${i.cupon_linea ? '<small class="ok">' + esc(etiquetaCuponLinea(i.cupon_linea)) + '</small>' : ''}</div>
           <span style="text-align:right">${pesos(i.total_linea)}${i.c > 1 ? '<small>' + pesos(i.p) + ' c/u</small>' : ''}</span>
         </div>`).join('')}
+        ${montoCuponTanda(t) > 0 ? `<div class="mesa-fila ok"><small>Cupones (incluidos)</small><small>−${pesos(montoCuponTanda(t))}</small></div>` : ''}
         <div class="mesa-fila" style="margin-top:.45rem"><b>Total tanda</b><b>${pesos(t.total)}</b></div>
         ${modificando ? (editableMesa(t) ? `<button type="button" class="sec" data-editar-tanda="${esc(t.id)}" style="padding:.4rem;margin-top:.45rem">Modificar tanda</button>` : '<small>La tanda ya fue finalizada; podés agregar una nueva.</small>') : ''}
       </div>`).join('');
@@ -1568,14 +1982,15 @@ ${S.tipo === 'DELIVERY' ? `
   const obtenerDatosActuales = () => {
     const c = calc();
     const elegible = i => (D.cats || []).includes(_U(i.cat)) && _U(i.t || 'COMIDA') === 'COMIDA' && !i.promo && !/^PROMO\b|^FLASH/i.test(i.n);
-    const itemsParaTicket = Object.values(S.items).map(i => ({
-      total_linea: Math.round(Number(i.p) * Number(i.c) * (1 - (elegible(i) ? c.pct : 0)) * 100) / 100,
+    const itemsParaTicket = Object.values(S.items).map((i, idx) => ({
+      total_linea: c.conCupones ? c.lineasCupon[idx].neto / 100 : Math.round(Number(i.p) * Number(i.c) * (1 - (elegible(i) ? c.pct : 0)) * 100) / 100,
       n: i.n,
       c: i.c,
       p: i.p,
       o: i.o,
       op: i.op,
-      ajuste_manual: !!i.ajuste_manual
+      ajuste_manual: !!i.ajuste_manual,
+      ...(c.conCupones && c.lineasCupon[idx].cupon ? { cupon_linea: c.lineasCupon[idx].cupon, descuento_cupon: c.lineasCupon[idx].descuento / 100 } : {})
     }));
     // El redondeo global se muestra por separado, sin alterar el cobro.
     const ajusteRedondeo = Math.round((c.rd - itemsParaTicket.reduce((a,i) => a + i.total_linea, 0)) * 100) / 100;
@@ -1585,6 +2000,7 @@ ${S.tipo === 'DELIVERY' ? `
     const tieneAjuste = itemsParaTicket.some(i => i.ajuste_manual);
     const notas = [];
     if (c.sinDescuentoPorCombo || c.avisoComboParcial) notas.push('Descuento no aplicable en combos');
+    if (c.conCupones) notas.push('Cupones aplicados por producto' + (c.montoNivel > 0 ? ' · Nivel en otros productos: ' + pesos(c.montoNivel) : ''));
     return {
       tipo: S.tipo,
       mesa: val('#mesa'),
@@ -1598,6 +2014,7 @@ ${S.tipo === 'DELIVERY' ? `
       envio: c.envioCliente,
       envio_bonificado: c.gratis || c.bonificado,
       total_descuento: c.ahorroDescuento,
+      descuento_cupon_total: c.montoCupon,
       nota_descuento: notas.join(' · '),
       total: c.total,
       ahorro: c.ahorro
@@ -1610,6 +2027,8 @@ ${S.tipo === 'DELIVERY' ? `
         alert('Agregá al menos un producto para generar el ticket.');
         return;
       }
+      const c = calc();
+      if (c.cuponError) { alert(c.cuponError); return; }
       imprimirTicketDirecto(obtenerDatosActuales());
     };
   }
@@ -1631,6 +2050,7 @@ ${S.tipo === 'DELIVERY' ? `
         p: precioActual,
         precioOriginal: precioOrig,
         ajuste_manual: Boolean(it.ajuste_manual || precioActual !== precioOrig),
+        cuponLinea: cuponLineaGuardado(tandaOrig, { ...it, n: nProd, promo: it.promo ?? D.catalogo.find(p => _U(p.n) === _U(nProd))?.promo ?? false }, D.cats),
         c: Number(it.c || it.cant || 1),
         o: tTipo === 'SALON'
           ? String(it.o || '').split(' - ').filter(nota => nota !== 'Ajuste manual de precio' && (!opProd || nota !== 'Bebida: ' + opProd)).join(' - ').trim()
@@ -1661,6 +2081,13 @@ ${S.tipo === 'DELIVERY' ? `
         if ($('#km')) $('#km').value = tandaOrig.km || '';
         if (tandaOrig.costo_envio_repartidor !== undefined && $('#mon')) {
           $('#mon').value = tandaOrig.costo_envio_repartidor;
+        }
+        const puntoGuardado = { lat: tandaOrig.ubicacion_lat, lon: tandaOrig.ubicacion_lon };
+        if (coordenadasCajaValidas(puntoGuardado)) {
+          ubicacionMapa = { punto: puntoGuardado, km: Number(tandaOrig.km || 0),
+            costo: Number(tandaOrig.costo_envio_repartidor || 0), sucursal: tandaOrig.sucursal_envio_nombre || '',
+            sucursal_id: tandaOrig.sucursal_envio_id || '' };
+          mostrarUbicacionMapa();
         }
         if ($('#chkBonificado')) {
           $('#chkBonificado').checked = Boolean(tandaOrig.envioBonificado || tandaOrig.envio_sin_cargo === 'SI');
@@ -1718,9 +2145,10 @@ ${S.tipo === 'DELIVERY' ? `
       }
 
       const c = calc();
+      if (c.cuponError) { if (err) err.textContent = c.cuponError; return; }
       const ahora = fmtLocal();
       const cuentaId = 'PED-' + Date.now().toString().slice(-6);
-      const itemsFormateados = itemsArr.map(i => {
+      const itemsFormateados = itemsArr.map((i, idx) => {
         const notaCompleta = [
           i.a_cocina && i.detalle_cocina ? i.detalle_cocina : '',
           i.op ? 'Bebida: ' + i.op : '',
@@ -1740,8 +2168,15 @@ ${S.tipo === 'DELIVERY' ? `
           cat: i.cat || '',
           promo: !!i.promo,
           a_cocina: i.a_cocina !== false,
-          parte_nuestra: i.ajuste_manual && _U(i.t || 'COMIDA') === 'COMIDA' ? Number(i.p) : i.ajuste_manual && _U(i.t) === 'BEBIDA' ? 0 : Number(i.parte_nuestra ?? i.p ?? 0),
-          parte_socio: i.ajuste_manual && _U(i.t) === 'BEBIDA' ? Number(i.p) : i.ajuste_manual && _U(i.t || 'COMIDA') === 'COMIDA' ? 0 : Number(i.parte_socio ?? 0),
+          // Se mantiene p como precio unitario previo al cupón; parte_nuestra
+          // contiene el ingreso neto para compatibilidad con los reportes actuales.
+          parte_nuestra: c.conCupones ? c.lineasCupon[idx].nuestraNeta / 100 / c.lineasCupon[idx].cantidad : partesCaja(i).nuestra,
+          parte_socio: partesCaja(i).socio,
+          ...(c.conCupones ? {
+            ...(c.lineasCupon[idx].cupon ? { cupon_linea: c.lineasCupon[idx].cupon, descuento_cupon: c.lineasCupon[idx].descuento / 100 } : {}),
+            descuento_nivel: c.lineasCupon[idx].nivel / 100,
+            total_linea: c.lineasCupon[idx].neto / 100
+          } : {}),
           parte_nuestra_original: Number(i.parte_nuestra ?? i.p ?? 0),
           parte_socio_original: Number(i.parte_socio ?? 0),
           suma_puntos: i.suma_puntos !== false,
@@ -1765,6 +2200,13 @@ ${S.tipo === 'DELIVERY' ? `
         nivel_cliente: c.nivel || '',
         telefono: S.tipo === 'DELIVERY' ? telDig : '',
         direccion: S.tipo === 'DELIVERY' ? val('#dir') : '',
+        ...(S.tipo === 'DELIVERY' && ubicacionMapa ? {
+          ubicacion_lat: ubicacionMapa.punto.lat,
+          ubicacion_lon: ubicacionMapa.punto.lon,
+          ubicacion_link: linkMapaCaja(ubicacionMapa.punto),
+          sucursal_envio_id: ubicacionMapa.sucursal_id,
+          sucursal_envio_nombre: ubicacionMapa.sucursal
+        } : {}),
         km: c.km,
         costo_envio: c.envioCliente,
         costo_envio_repartidor: c.envioBase,
@@ -1772,6 +2214,8 @@ ${S.tipo === 'DELIVERY' ? `
         monto_envio_sin_cargo: (c.gratis || c.bonificado) ? c.envioBase : 0,
         envioBonificado: c.gratis || c.bonificado,
         descuentoPct: c.pct,
+        ...(c.conCupones ? { cupones_por_producto: true, descuento_cupon_total: c.montoCupon, descuento_nivel_total: c.montoNivel,
+          ajuste_redondeo_cupon: c.ajusteRedondeoCupon, descuento_nivel_pct_original: c.pctNivel } : {}),
         total_descuento: c.ahorroDescuento,
         subtotal: c.sub,
         subtotal_redondeado: c.rd,
@@ -1797,7 +2241,7 @@ ${S.tipo === 'DELIVERY' ? `
           cliente: _U(val('#nom')),
           telefono_contacto: telDig,
           direccion_texto: val('#dir'),
-          ubicacion_link: val('#dir').startsWith('http') ? val('#dir') : '',
+          ubicacion_link: ubicacionMapa ? linkMapaCaja(ubicacionMapa.punto) : (val('#dir').startsWith('http') ? val('#dir') : ''),
           estado_reparto: 'PENDIENTE',
           costo_envio: c.envioCliente,
           costo_envio_repartidor: c.envioBase,
@@ -1810,7 +2254,7 @@ ${S.tipo === 'DELIVERY' ? `
       } : null;
       const boton = $('#env'); boton.disabled = true;
       guardandoPedido = true;
-      const controlesEdicion = editando ? [...el.querySelectorAll('button, input')].map(x => [x, x.disabled]) : [];
+      const controlesEdicion = [...el.querySelectorAll(editando ? 'button, input, select' : '[data-ed], #elegirMapa')].map(x => [x, x.disabled]);
       controlesEdicion.forEach(([x]) => x.disabled = true);
       let infoPts = null;
       try {
